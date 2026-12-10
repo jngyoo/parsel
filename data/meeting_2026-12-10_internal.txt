@@ -1,0 +1,24 @@
+Title: Internal Deal Review - HB Bank Pre-Pricing Sync
+Date & Time: 2026-12-10 10:00 KST
+Attendees: Daniel Park, Minho Seo, Sora Kim
+
+[00:00:08] Speaker 1: Morning everyone. Uh, before we jump in, did facilities finally fix that espresso machine on the fourth floor?
+[00:00:15] Speaker 3: Nope, still blinking red when I walked past, so I just grabbed a drip coffee downstairs.
+[00:00:21] Speaker 2: Same. Oh, and I pushed team lunch to twelve thirty today so we don't clash with the design demo.
+[00:00:29] Speaker 1: Works for me. Alright, let's run through HB Bank before tomorrow's pricing call with Rachael.
+[00:00:38] Speaker 2: Yeah, so quick recap from last week's call. Scope is two hundred fifty compliance seats across two regional hubs at one eighty K annual list, and Rachel wants to lock in pricing tomorrow, Friday December eleventh.
+[00:00:51] Speaker 1: Mm-hm.
+[00:00:53] Speaker 2: She also mentioned, uh, anything over one sixty K a year triggers an extra board sign-off on her end.
+[00:01:02] Speaker 1: Right. Closing HB Bank this month pushes the Seoul team to, like, one oh four percent of our Q4 bookings target, so it's our top priority before the holiday freeze.
+[00:01:14] Speaker 2: Totally. So if she pushes to get well under one sixty K tomorrow, how far can I actually go?
+[00:01:23] Speaker 1: If procurement pushes back tomorrow, finance signed off on going up to twenty percent off list to close this in Q4, which gets us down to one forty-four K, though I'd open closer to ten percent.
+[00:01:39] Speaker 2: Got it, okay, I'll anchor around ten percent first and see how she reacts. Sora, how are we looking on the technical timeline?
+[00:01:48] Speaker 3: So yeah, sample SSO is still solid in their sandbox, no issues there.
+[00:01:55] Speaker 3: Um, the one catch is we hit a regression in the audit-log export module, so QA needs one extra week. That moves go-live from January fifteenth to January twenty-second, so please let Rachel know ahead of tomorrow's call so her ops team can adjust.
+[00:02:11] Speaker 2: Ah, good catch. Yeah, I'll include the January twenty-second date in my note to her today.
+[00:02:18] Speaker 3: One other thought, uh, we might be able to assign a dedicated solutions engineer for the first thirty days of onboarding if HB Bank signs before year-end, though I'm not sure yet if we should offer that before Q1 staffing is locked [inaudible].
+[00:02:34] Speaker 2: Yeah, good option to keep in our back pocket. Let me think before putting that in front of Rachel.
+[00:02:42] Speaker 1: Oh, and one thing from Legal, General Counsel flagged a strict legal hold, so do not reference the pending third-party encryption library licensing dispute in any emails, internal or external, until Legal signs off.
+[00:02:56] Speaker 3: Understood, we'll keep that completely out of written threads.
+[00:03:02] Speaker 1: Thanks. Also, can someone ping ops about the thermostat in room four B? It [inaudible] like a freezer in here.
+[00:03:10] Speaker 2: I'll message them right after this. Alright, I'll send Rachel a short bullet update this afternoon and circle back with you, Daniel, before tomorrow's call.

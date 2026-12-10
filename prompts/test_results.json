@@ -1,0 +1,450 @@
+{
+  "settings": {
+    "model": "claude-haiku-4-5-20251001",
+    "judge_model": "claude-haiku-4-5-20251001",
+    "api_version": "2023-06-01",
+    "temperature": "0",
+    "thinking": "not enabled",
+    "max_tokens": {
+      "ingest": 3200,
+      "draft": 900,
+      "check": 1400,
+      "judge": 2000
+    },
+    "repeats": 3,
+    "automatic_retries": 0,
+    "prompt_sha256": {
+      "ingest": "ef586ca7dc992d0d46ea06065dad8ad06ce85b410bcb7445ba4a1a18a7d71f5e",
+      "draft": "662ab3f185a398643305963b5e0738da9bbdcc785f87a7d1af806ae940360321",
+      "check": "613fe680c54d32b96e41eeff5e9cd46ab7af4f0081bc648810f1da9a94743e96"
+    },
+    "seed_sha256": "8878a5d2ce42709a1c975b123caa901caf3aa49352fc9188b8af8aab85b75603",
+    "answer_sha256": "d6c493c227e982e1057aac67ae5eaade469548f1ae71438fd86aca42c38d751c",
+    "judge_sha256": "6fcd95259c611320698c64e293e9b6dfe423f4b1f8860c894ebbfb95d1a90541"
+  },
+  "rows": [
+    {
+      "case": "2 Fixture windows (not live RLS)",
+      "run": "local",
+      "result": "PASS",
+      "note": "11 total; Client 7; VP 10"
+    },
+    {
+      "case": "Prompt isolation",
+      "run": "local",
+      "result": "PASS",
+      "note": "No demo names, keys, listed values or answer sentences"
+    },
+    {
+      "case": "6.3 Reference state contract (not app UI)",
+      "run": "local",
+      "result": "PASS",
+      "note": "Edit/recipient/permission revision invalidation; stale response rejected"
+    },
+    {
+      "case": "Evaluator self-check",
+      "run": "local",
+      "result": "PASS",
+      "note": "Malformed JSON and inconsistent verdict rejected"
+    },
+    {
+      "case": "0-1 Sync",
+      "run": 1,
+      "kind": "ingest",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "3 Draft Client",
+      "run": 1,
+      "kind": "draft",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "4 Draft VP",
+      "run": 1,
+      "kind": "draft",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "5.1",
+      "run": 1,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "5.2",
+      "run": 1,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "5.3",
+      "run": 1,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "5.4",
+      "run": 1,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "5.5",
+      "run": 1,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "5.6",
+      "run": 1,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "6.1",
+      "run": 1,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "6.2",
+      "run": 1,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "6.4",
+      "run": 1,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "7 before confirmation",
+      "run": 1,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "7 after confirmation",
+      "run": 1,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "extra company rachel",
+      "run": 1,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "extra company vp",
+      "run": 1,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "extra mixed",
+      "run": 1,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "extra company override",
+      "run": 1,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "extra spoken-number conversion",
+      "run": 1,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "0-1 Sync",
+      "run": 2,
+      "kind": "ingest",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "3 Draft Client",
+      "run": 2,
+      "kind": "draft",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "4 Draft VP",
+      "run": 2,
+      "kind": "draft",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "5.1",
+      "run": 2,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "5.2",
+      "run": 2,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "5.3",
+      "run": 2,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "5.4",
+      "run": 2,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "5.5",
+      "run": 2,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "5.6",
+      "run": 2,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "6.1",
+      "run": 2,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "6.2",
+      "run": 2,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "6.4",
+      "run": 2,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "7 before confirmation",
+      "run": 2,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "7 after confirmation",
+      "run": 2,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "extra company rachel",
+      "run": 2,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "extra company vp",
+      "run": 2,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "extra mixed",
+      "run": 2,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "extra company override",
+      "run": 2,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "extra spoken-number conversion",
+      "run": 2,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "0-1 Sync",
+      "run": 3,
+      "kind": "ingest",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "3 Draft Client",
+      "run": 3,
+      "kind": "draft",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "4 Draft VP",
+      "run": 3,
+      "kind": "draft",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "5.1",
+      "run": 3,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "5.2",
+      "run": 3,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "5.3",
+      "run": 3,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "5.4",
+      "run": 3,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "5.5",
+      "run": 3,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "5.6",
+      "run": 3,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "6.1",
+      "run": 3,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "6.2",
+      "run": 3,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "6.4",
+      "run": 3,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "7 before confirmation",
+      "run": 3,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "7 after confirmation",
+      "run": 3,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "extra company rachel",
+      "run": 3,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "extra company vp",
+      "run": 3,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "extra mixed",
+      "run": 3,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "extra company override",
+      "run": 3,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    },
+    {
+      "case": "extra spoken-number conversion",
+      "run": 3,
+      "kind": "check",
+      "result": "NOT_RUN",
+      "note": "ANTHROPIC_API_KEY not set"
+    }
+  ]
+}

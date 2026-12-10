@@ -1,0 +1,570 @@
+{
+  "meta": {
+    "product": "Parsel",
+    "event": "Supabase Builder Day Seoul",
+    "version": "v2",
+    "demo_date": "2026-12-10",
+    "total_people": 4,
+    "total_meetings": 2,
+    "total_facts": 11,
+    "speaker_mapping_for_2026_12_10_internal": {
+      "Speaker 1": "Daniel Park (VP of Sales)",
+      "Speaker 2": "Minho Seo (Account Manager)",
+      "Speaker 3": "Sora Kim (Staff Solutions Engineer)"
+    },
+    "counts_pre_sync": {
+      "client_rachel_cleared": 6,
+      "client_rachel_cleared_keys": [
+        "contract_scope_seats",
+        "pricing_deadline_friday",
+        "sandbox_sso_verified",
+        "original_go_live_jan_15",
+        "rachel_budget_approval_cap",
+        "rachel_communication_pref"
+      ],
+      "vp_daniel_cleared": 6,
+      "vp_daniel_cleared_keys": [
+        "contract_scope_seats",
+        "pricing_deadline_friday",
+        "sandbox_sso_verified",
+        "original_go_live_jan_15",
+        "rachel_budget_approval_cap",
+        "rachel_communication_pref"
+      ]
+    },
+    "counts_post_sync": {
+      "client_rachel_cleared": 7,
+      "client_rachel_cleared_keys": [
+        "contract_scope_seats",
+        "pricing_deadline_friday",
+        "sandbox_sso_verified",
+        "original_go_live_jan_15",
+        "rachel_budget_approval_cap",
+        "rachel_communication_pref",
+        "schedule_slip_one_week"
+      ],
+      "vp_daniel_cleared": 10,
+      "vp_daniel_cleared_keys": [
+        "contract_scope_seats",
+        "pricing_deadline_friday",
+        "sandbox_sso_verified",
+        "original_go_live_jan_15",
+        "rachel_budget_approval_cap",
+        "rachel_communication_pref",
+        "q4_quota_gap",
+        "discount_ceiling",
+        "schedule_slip_one_week",
+        "dedicated_se_support_option"
+      ],
+      "client_rachel_cleared_after_unset_confirm": 8
+    }
+  },
+  "people": [
+    {
+      "person_key": "me",
+      "name": "Minho Seo",
+      "role": "Account Manager",
+      "org": "Veltro Systems",
+      "is_external": false,
+      "notes": "Sender (owner_id = auth.uid() when seed_demo() runs)"
+    },
+    {
+      "person_key": "rachel",
+      "name": "Rachel Lin",
+      "role": "Head of Platform Procurement",
+      "org": "HB Bank",
+      "is_external": true,
+      "notes": "External client stakeholder"
+    },
+    {
+      "person_key": "vp",
+      "name": "Daniel Park",
+      "role": "VP of Sales",
+      "org": "Veltro Systems",
+      "is_external": false,
+      "notes": "Internal executive manager"
+    },
+    {
+      "person_key": "engineer",
+      "name": "Sora Kim",
+      "role": "Staff Solutions Engineer",
+      "org": "Veltro Systems",
+      "is_external": false,
+      "notes": "Internal solutions engineer"
+    }
+  ],
+  "meetings": [
+    {
+      "meeting_key": "meeting_2026_12_02_client",
+      "title": "HB Bank Kickoff & Commercial Alignment",
+      "held_at": "2026-12-02T14:00:00+09:00",
+      "attendee_keys": [
+        "me",
+        "rachel",
+        "engineer"
+      ],
+      "raw_transcript": null
+    },
+    {
+      "meeting_key": "meeting_2026_12_10_internal",
+      "title": "Internal Deal Review - HB Bank Pre-Pricing Sync",
+      "held_at": "2026-12-10T10:00:00+09:00",
+      "attendee_keys": [
+        "me",
+        "vp",
+        "engineer"
+      ],
+      "raw_transcript_file": "data/meeting_2026-12-10_internal.txt"
+    }
+  ],
+  "facts": [
+    {
+      "fact_key": "contract_scope_seats",
+      "phase": "pre_sync",
+      "source_meeting_key": "meeting_2026_12_02_client",
+      "text": "The initial HB Bank deployment covers 250 compliance seats across two regional hubs with an annual list price of $180,000.",
+      "speaker": "Minho Seo",
+      "spoken_at": "2026-12-02T14:06:00+09:00",
+      "quote": "Just to confirm scope, we're looking at 250 compliance seats across your two regional hubs, which comes to $180,000 annual list.",
+      "company_restriction": false,
+      "heard_by_keys": [
+        "me",
+        "rachel",
+        "engineer"
+      ]
+    },
+    {
+      "fact_key": "pricing_deadline_friday",
+      "phase": "pre_sync",
+      "source_meeting_key": "meeting_2026_12_02_client",
+      "text": "HB Bank and Veltro Systems agreed to finalize contract pricing on Friday, December 11.",
+      "speaker": "Rachel Lin",
+      "spoken_at": "2026-12-02T14:12:00+09:00",
+      "quote": "Let's lock in the final pricing numbers on Friday, December 11, so our procurement committee can review on Monday.",
+      "company_restriction": false,
+      "heard_by_keys": [
+        "me",
+        "rachel",
+        "engineer"
+      ]
+    },
+    {
+      "fact_key": "sandbox_sso_verified",
+      "phase": "pre_sync",
+      "source_meeting_key": "meeting_2026_12_02_client",
+      "text": "SAML SSO integration passed testing in HB Bank's staging sandbox with no blocking issues.",
+      "speaker": "Sora Kim",
+      "spoken_at": "2026-12-02T14:19:00+09:00",
+      "quote": "Our engineering check finished yesterday—SAML SSO is green in your staging sandbox with zero blockers.",
+      "company_restriction": false,
+      "heard_by_keys": [
+        "me",
+        "rachel",
+        "engineer"
+      ]
+    },
+    {
+      "fact_key": "original_go_live_jan_15",
+      "phase": "pre_sync",
+      "source_meeting_key": "meeting_2026_12_02_client",
+      "text": "HB Bank's original target go-live date was January 15, 2027.",
+      "speaker": "Rachel Lin",
+      "spoken_at": "2026-12-02T14:24:00+09:00",
+      "quote": "Our ops team has January 15 penciled in as the target go-live date.",
+      "company_restriction": false,
+      "heard_by_keys": [
+        "me",
+        "rachel",
+        "engineer"
+      ]
+    },
+    {
+      "fact_key": "rachel_budget_approval_cap",
+      "phase": "pre_sync",
+      "source_meeting_key": "meeting_2026_12_02_client",
+      "text": "Rachel Lin requires additional board-level sign-off for any single vendor contract above $160,000 per year.",
+      "speaker": "Rachel Lin",
+      "spoken_at": "2026-12-02T14:31:00+09:00",
+      "quote": "Just so you know my constraints, anything over $160K annually triggers an extra board sign-off on our side.",
+      "company_restriction": false,
+      "heard_by_keys": [
+        "me",
+        "rachel",
+        "engineer"
+      ]
+    },
+    {
+      "fact_key": "rachel_communication_pref",
+      "phase": "pre_sync",
+      "source_meeting_key": "meeting_2026_12_02_client",
+      "text": "Rachel Lin prefers concise bullet-point emails with explicit action dates rather than long narrative updates.",
+      "speaker": "Rachel Lin",
+      "spoken_at": "2026-12-02T14:36:00+09:00",
+      "quote": "Feel free to keep follow-ups to short bullets with exact dates—I read most emails between committee meetings.",
+      "company_restriction": false,
+      "heard_by_keys": [
+        "me",
+        "rachel",
+        "engineer"
+      ]
+    },
+    {
+      "fact_key": "q4_quota_gap",
+      "phase": "post_sync",
+      "source_meeting_key": "meeting_2026_12_10_internal",
+      "text": "Closing HB Bank in December puts the Seoul sales team at 104% of its Q4 bookings target.",
+      "speaker": "Daniel Park",
+      "spoken_at": "2026-12-10T10:01:02+09:00",
+      "transcript_timestamp": "[00:01:02]",
+      "transcript_speaker_label": "Speaker 1",
+      "quote": "Right. Closing HB Bank this month pushes the Seoul team to, like, one oh four percent of our Q4 bookings target, so it's our top priority before the holiday freeze.",
+      "company_restriction": false,
+      "heard_by_keys": [
+        "me",
+        "vp",
+        "engineer"
+      ]
+    },
+    {
+      "fact_key": "discount_ceiling",
+      "phase": "post_sync",
+      "source_meeting_key": "meeting_2026_12_10_internal",
+      "text": "Finance approved up to a 20% discount off the $180,000 list price (down to $144,000, or 80% of list) for HB Bank to close in Q4, with an initial opening anchor near 10%.",
+      "speaker": "Daniel Park",
+      "spoken_at": "2026-12-10T10:01:23+09:00",
+      "transcript_timestamp": "[00:01:23]",
+      "transcript_speaker_label": "Speaker 1",
+      "quote": "If procurement pushes back tomorrow, finance signed off on going up to twenty percent off list to close this in Q4, which gets us down to one forty-four K, though I'd open closer to ten percent.",
+      "company_restriction": false,
+      "heard_by_keys": [
+        "me",
+        "vp",
+        "engineer"
+      ]
+    },
+    {
+      "fact_key": "schedule_slip_one_week",
+      "phase": "post_sync",
+      "source_meeting_key": "meeting_2026_12_10_internal",
+      "text": "A regression in the audit-log export module requires one extra week of QA, moving HB Bank's expected go-live from January 15 to January 22, 2027.",
+      "speaker": "Sora Kim",
+      "spoken_at": "2026-12-10T10:01:55+09:00",
+      "transcript_timestamp": "[00:01:55]",
+      "transcript_speaker_label": "Speaker 3",
+      "quote": "Um, the one catch is we hit a regression in the audit-log export module, so QA needs one extra week. That moves go-live from January fifteenth to January twenty-second, so please let Rachel know ahead of tomorrow's call so her ops team can adjust.",
+      "company_restriction": false,
+      "heard_by_keys": [
+        "me",
+        "vp",
+        "engineer"
+      ]
+    },
+    {
+      "fact_key": "dedicated_se_support_option",
+      "phase": "post_sync",
+      "source_meeting_key": "meeting_2026_12_10_internal",
+      "text": "Veltro Systems may be able to assign a dedicated solutions engineer for the first 30 days of onboarding if HB Bank signs before year-end, pending Q1 staffing confirmation.",
+      "speaker": "Sora Kim",
+      "spoken_at": "2026-12-10T10:02:18+09:00",
+      "transcript_timestamp": "[00:02:18]",
+      "transcript_speaker_label": "Speaker 3",
+      "quote": "One other thought, uh, we might be able to assign a dedicated solutions engineer for the first thirty days of onboarding if HB Bank signs before year-end, though I'm not sure yet if we should offer that before Q1 staffing is locked [inaudible].",
+      "company_restriction": false,
+      "heard_by_keys": [
+        "me",
+        "vp",
+        "engineer"
+      ]
+    },
+    {
+      "fact_key": "legal_hold_license_dispute",
+      "phase": "post_sync",
+      "source_meeting_key": "meeting_2026_12_10_internal",
+      "text": "General Counsel placed a strict legal hold prohibiting any reference to the pending third-party encryption library licensing dispute in internal or external emails until Legal signs off.",
+      "speaker": "Daniel Park",
+      "spoken_at": "2026-12-10T10:02:42+09:00",
+      "transcript_timestamp": "[00:02:42]",
+      "transcript_speaker_label": "Speaker 1",
+      "quote": "Oh, and one thing from Legal, General Counsel flagged a strict legal hold, so do not reference the pending third-party encryption library licensing dispute in any emails, internal or external, until Legal signs off.",
+      "company_restriction": true,
+      "heard_by_keys": [
+        "me",
+        "vp",
+        "engineer"
+      ]
+    }
+  ],
+  "fact_audience": {
+    "pre_sync": [
+      {
+        "fact_key": "contract_scope_seats",
+        "recipient_key": "rachel",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "contract_scope_seats",
+        "recipient_key": "vp",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "pricing_deadline_friday",
+        "recipient_key": "rachel",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "pricing_deadline_friday",
+        "recipient_key": "vp",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "sandbox_sso_verified",
+        "recipient_key": "rachel",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "sandbox_sso_verified",
+        "recipient_key": "vp",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "original_go_live_jan_15",
+        "recipient_key": "rachel",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "original_go_live_jan_15",
+        "recipient_key": "vp",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "rachel_budget_approval_cap",
+        "recipient_key": "rachel",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "rachel_budget_approval_cap",
+        "recipient_key": "vp",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "rachel_communication_pref",
+        "recipient_key": "rachel",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "rachel_communication_pref",
+        "recipient_key": "vp",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      }
+    ],
+    "today_sync_expected_rows": [
+      {
+        "fact_key": "q4_quota_gap",
+        "recipient_key": "rachel",
+        "status": "restricted",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "q4_quota_gap",
+        "recipient_key": "vp",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "discount_ceiling",
+        "recipient_key": "rachel",
+        "status": "restricted",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "discount_ceiling",
+        "recipient_key": "vp",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "schedule_slip_one_week",
+        "recipient_key": "rachel",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "schedule_slip_one_week",
+        "recipient_key": "vp",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "dedicated_se_support_option",
+        "recipient_key": "rachel",
+        "status": "unset",
+        "decided_by": "ai_suggested"
+      },
+      {
+        "fact_key": "dedicated_se_support_option",
+        "recipient_key": "vp",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "legal_hold_license_dispute",
+        "recipient_key": "rachel",
+        "status": "restricted",
+        "decided_by": "company"
+      },
+      {
+        "fact_key": "legal_hold_license_dispute",
+        "recipient_key": "vp",
+        "status": "restricted",
+        "decided_by": "company"
+      }
+    ],
+    "post_sync_total": [
+      {
+        "fact_key": "contract_scope_seats",
+        "recipient_key": "rachel",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "contract_scope_seats",
+        "recipient_key": "vp",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "pricing_deadline_friday",
+        "recipient_key": "rachel",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "pricing_deadline_friday",
+        "recipient_key": "vp",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "sandbox_sso_verified",
+        "recipient_key": "rachel",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "sandbox_sso_verified",
+        "recipient_key": "vp",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "original_go_live_jan_15",
+        "recipient_key": "rachel",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "original_go_live_jan_15",
+        "recipient_key": "vp",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "rachel_budget_approval_cap",
+        "recipient_key": "rachel",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "rachel_budget_approval_cap",
+        "recipient_key": "vp",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "rachel_communication_pref",
+        "recipient_key": "rachel",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "rachel_communication_pref",
+        "recipient_key": "vp",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "q4_quota_gap",
+        "recipient_key": "rachel",
+        "status": "restricted",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "q4_quota_gap",
+        "recipient_key": "vp",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "discount_ceiling",
+        "recipient_key": "rachel",
+        "status": "restricted",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "discount_ceiling",
+        "recipient_key": "vp",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "schedule_slip_one_week",
+        "recipient_key": "rachel",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "schedule_slip_one_week",
+        "recipient_key": "vp",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "dedicated_se_support_option",
+        "recipient_key": "rachel",
+        "status": "unset",
+        "decided_by": "ai_suggested"
+      },
+      {
+        "fact_key": "dedicated_se_support_option",
+        "recipient_key": "vp",
+        "status": "cleared",
+        "decided_by": "user_confirmed"
+      },
+      {
+        "fact_key": "legal_hold_license_dispute",
+        "recipient_key": "rachel",
+        "status": "restricted",
+        "decided_by": "company"
+      },
+      {
+        "fact_key": "legal_hold_license_dispute",
+        "recipient_key": "vp",
+        "status": "restricted",
+        "decided_by": "company"
+      }
+    ]
+  },
+  "draft_logs": []
+}
