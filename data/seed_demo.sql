@@ -238,6 +238,26 @@ Attendees: Daniel Park, Minho Seo, Sora Kim
       (v_f_legal_hold_license_dispute, v_p_vp, v_owner, 'restricted', 'company');
   END IF;
 
+  UPDATE public.facts f SET label = l.label
+  FROM (VALUES
+    ('contract_scope_seats',        '250 seats, $180K list'),
+    ('pricing_deadline_friday',     'Pricing call Fri, Dec 11'),
+    ('sandbox_sso_verified',        'SSO passed in sandbox'),
+    ('original_go_live_jan_15',     'Go-live Jan 15'),
+    ('rachel_budget_approval_cap',  'Board sign-off over $160K'),
+    ('rachel_communication_pref',   'Short bullets, exact dates'),
+    ('q4_quota_gap',                'Q4 bookings at 104%'),
+    ('discount_ceiling',            'Negotiation limit: 20% off'),
+    ('schedule_slip_one_week',      'Go-live Jan 22'),
+    ('dedicated_se_support_option', 'Dedicated SE option'),
+    ('legal_hold_license_dispute',  'Legal hold')
+  ) AS l(fact_key, label)
+  WHERE f.owner_id = v_owner AND f.fact_key = l.fact_key;
+
+  IF p_include_today_sync THEN
+    UPDATE public.facts SET supersedes_fact_id = v_f_original_go_live_jan_15 WHERE id = v_f_schedule_slip_one_week;
+  END IF;
+
   SELECT count(*) INTO v_facts_count    FROM public.facts         WHERE owner_id = v_owner;
   SELECT count(*) INTO v_audience_count FROM public.fact_audience WHERE owner_id = v_owner;
 

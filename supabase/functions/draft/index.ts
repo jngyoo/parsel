@@ -7,11 +7,12 @@ type ClearedFact = { id: string; fact_key: string; text: string; quote: string }
 const DRAFT_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["subject", "body", "used_fact_ids"],
+  required: ["subject", "body", "used_fact_ids", "preference_fact_ids"],
   properties: {
     subject: { type: "string" },
     body: { type: "string" },
     used_fact_ids: { type: "array", items: { type: "string" } },
+    preference_fact_ids: { type: "array", items: { type: "string" } },
   },
 };
 
@@ -25,7 +26,7 @@ serve(async (req, input) => {
   const cleared = await rpc<ClearedFact>(db, "cleared_facts_for", { p_recipient: recipientId });
   const inputFacts = cleared.map(({ id, fact_key, text, quote }) => ({ id, fact_key, text, quote }));
 
-  const draft = await generateJson<{ subject: string; body: string; used_fact_ids: string[] }>(
+  const draft = await generateJson<{ subject: string; body: string; used_fact_ids: string[]; preference_fact_ids: string[] }>(
     "draft",
     { recipient: { name: recipient.name, role: recipient.role, org: recipient.org }, facts: inputFacts },
     DRAFT_SCHEMA,
@@ -47,11 +48,15 @@ serve(async (req, input) => {
   const { count: totalFacts, error: countError } = await db.from("facts").select("id", { count: "exact", head: true });
   if (countError) throw countError;
 
+  // The model's attributions are kept only where they name a fact it was actually given.
+  const sentIds = new Set(inputFacts.map((f) => f.id));
   return {
     log_id: log.id,
     subject: draft.subject,
     body: draft.body,
     input_facts: inputFacts.map(({ id, fact_key, text }) => ({ id, fact_key, text })),
     total_fact_count: totalFacts ?? 0,
+    used_fact_ids: draft.used_fact_ids.filter((id) => sentIds.has(id)),
+    preference_fact_ids: draft.preference_fact_ids.filter((id) => sentIds.has(id)),
   };
 });

@@ -7,18 +7,30 @@ export const supabase = createClient(
 
 export type ShareStatus = "cleared" | "restricted" | "unset";
 
-export type Recipient = { id: string; person_key: string; name: string; role: string; org: string; is_external: boolean };
+export type Person = { id: string; person_key: string; name: string; role: string; org: string; is_external: boolean };
+
+export type Meeting = {
+  id: string;
+  meeting_key: string;
+  title: string;
+  held_at: string;
+  attendee_ids: string[];
+  raw_transcript: string | null;
+};
 
 export type Fact = {
   id: string;
   fact_key: string;
+  label: string;
   text: string;
   speaker: string;
   spoken_at: string;
   quote: string;
   company_restriction: boolean;
-  meeting_title: string;
-  audience: Record<string, { status: ShareStatus; decided_by: string }>;
+  source_meeting_id: string;
+  supersedes_fact_id: string | null;
+  heard_by: string[];
+  audience: Record<string, ShareStatus>;
 };
 
 export type Suggestion = { recipient_id: string; status: ShareStatus; reason: string };
@@ -44,20 +56,16 @@ export type DraftResult = {
   body: string;
   input_facts: { id: string; fact_key: string; text: string }[];
   total_fact_count: number;
+  used_fact_ids: string[];
+  preference_fact_ids: string[];
 };
 
-export type SyncResult = {
-  facts: { id: string; suggestions: Suggestion[] }[];
-  ignored: { timestamp: string | null; quote: string; reason: string }[];
-};
+export type SyncResult = { facts: { id: string; suggestions: Suggestion[] }[] };
 
-export type DemoState = {
-  recipients: Recipient[];
-  facts: Fact[];
-  clearedCount: Record<string, number>;
-};
+export type DemoState = { people: Person[]; recipients: Person[]; meetings: Meeting[]; facts: Fact[] };
 
-const DEMO_RECIPIENT_KEYS = ["rachel", "vp"];
+export const RECIPIENT_KEYS = ["rachel", "vp"];
+export const SYNC_MEETING_KEY = "meeting_2026_12_10_internal";
 
 // Each browser gets its own anonymous user, so visitors never see or change each other's data.
 export async function ensureSession(): Promise<void> {
@@ -67,53 +75,39 @@ export async function ensureSession(): Promise<void> {
   if (error) throw new Error(`Could not start a demo session: ${error.message}`);
 }
 
-export async function resetDemo(prepared: boolean): Promise<void> {
-  const { error } = await supabase.rpc("seed_demo", { p_include_today_sync: prepared });
+// withTodaysFacts=false leaves today's meeting un-synced; true loads the prepared (non-AI) result.
+export async function resetDemo(withTodaysFacts: boolean): Promise<void> {
+  const { error } = await supabase.rpc("seed_demo", { p_include_today_sync: withTodaysFacts });
   if (error) throw new Error(`Reset failed: ${error.message}`);
 }
 
 export async function loadDemoState(): Promise<DemoState> {
-  const [peopleRes, factsRes] = await Promise.all([
+  const [peopleRes, meetingsRes, factsRes] = await Promise.all([
     supabase.from("people").select("id, person_key, name, role, org, is_external"),
+    supabase.from("meetings").select("id, meeting_key, title, held_at, attendee_ids, raw_transcript").order("held_at"),
     supabase
       .from("facts")
-      .select("id, fact_key, text, speaker, spoken_at, quote, company_restriction, meetings(title), fact_audience(recipient_id, status, decided_by)")
+      .select(
+        "id, fact_key, label, text, speaker, spoken_at, quote, company_restriction, source_meeting_id, supersedes_fact_id, heard_by, fact_audience(recipient_id, status)",
+      )
       .order("spoken_at"),
   ]);
   if (peopleRes.error) throw new Error(`Could not load people: ${peopleRes.error.message}`);
+  if (meetingsRes.error) throw new Error(`Could not load meetings: ${meetingsRes.error.message}`);
   if (factsRes.error) throw new Error(`Could not load facts: ${factsRes.error.message}`);
 
-  const recipients = DEMO_RECIPIENT_KEYS.flatMap((key) => peopleRes.data.filter((p) => p.person_key === key));
-  const facts: Fact[] = factsRes.data.map((row) => ({
-    id: row.id,
-    fact_key: row.fact_key,
-    text: row.text,
-    speaker: row.speaker,
-    spoken_at: row.spoken_at,
-    quote: row.quote,
-    company_restriction: row.company_restriction,
-    meeting_title: (row.meetings as unknown as { title: string } | null)?.title ?? "",
+  const facts: Fact[] = factsRes.data.map(({ fact_audience, ...row }) => ({
+    ...row,
+    label: row.label ?? row.text,
     audience: Object.fromEntries(
-      (row.fact_audience as { recipient_id: string; status: ShareStatus; decided_by: string }[]).map((a) => [
-        a.recipient_id,
-        { status: a.status, decided_by: a.decided_by },
-      ]),
+      (fact_audience as { recipient_id: string; status: ShareStatus }[]).map((a) => [a.recipient_id, a.status]),
     ),
   }));
-
-  // Counts come from the same RLS-scoped function the drafting step uses, not from client-side filtering.
-  const counts = await Promise.all(
-    recipients.map(async (r) => {
-      const { data, error } = await supabase.rpc("cleared_facts_for", { p_recipient: r.id });
-      if (error) throw new Error(`Could not count cleared facts: ${error.message}`);
-      return [r.id, data.length] as const;
-    }),
-  );
-
-  return { recipients, facts, clearedCount: Object.fromEntries(counts) };
+  const recipients = RECIPIENT_KEYS.flatMap((key) => peopleRes.data.filter((p) => p.person_key === key));
+  return { people: peopleRes.data, recipients, meetings: meetingsRes.data, facts };
 }
 
-export async function confirmShare(factId: string, recipientId: string, status: ShareStatus): Promise<void> {
+export async function decideShare(factId: string, recipientId: string, status: ShareStatus): Promise<void> {
   const { error } = await supabase
     .from("fact_audience")
     .update({ status, decided_by: "user_confirmed", updated_at: new Date().toISOString() })

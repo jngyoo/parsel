@@ -1,4 +1,5 @@
-import type { CheckResult, DraftResult, Fact, Recipient, ShareStatus, Suggestion } from "./api";
+import { useState, type ReactNode } from "react";
+import type { CheckResult, DraftResult, Fact, Finding, Meeting, Person, ShareStatus, Suggestion } from "./api";
 
 const POLICY_EXCERPT = `CREATE POLICY facts_recipient_scope_restrictive ON public.facts
   AS RESTRICTIVE FOR SELECT TO authenticated
@@ -10,11 +11,13 @@ const POLICY_EXCERPT = `CREATE POLICY facts_recipient_scope_restrictive ON publi
         AND fa.recipient_id = NULLIF(current_setting('app.recipient', true), '')::uuid
         AND fa.status = 'cleared')));`;
 
+const SHARE_TEXT: Record<ShareStatus, string> = { cleared: "Can know", restricted: "Private", unset: "Needs approval" };
+
 export function firstName(name: string | undefined) {
-  return name?.split(" ")[0] ?? "recipient";
+  return name?.split(" ")[0] ?? "";
 }
 
-function formatTime(iso: string) {
+export function formatTime(iso: string) {
   return new Date(iso).toLocaleString("en-US", {
     month: "short",
     day: "numeric",
@@ -24,155 +27,363 @@ function formatTime(iso: string) {
   });
 }
 
-export function CheckCard(props: {
-  result: CheckResult;
-  recipient: Recipient;
-  busy: boolean;
-  onDecide: (factId: string, status: ShareStatus) => void;
-}) {
-  const { result, recipient } = props;
-  const first = firstName(recipient.name);
-  const headline = {
-    block: `Blocked for ${first}. This reveals something they aren't allowed to know.`,
-    hold: `Needs review: decide if ${first} may know this before sending.`,
-    pass: `Clear for ${first}. Nothing here they can't know.`,
-  }[result.verdict];
-
+function Avatar({ name, size }: { name: string; size: number }) {
+  const initials = name.split(" ").map((part) => part[0]).join("").slice(0, 2);
   return (
-    <div className={`verdict ${result.verdict}`}>
-      <p className="verdict-title">{headline}</p>
-      {result.verdict === "pass" && (
-        <p className="muted">
-          Checked against the {result.checked_fact_count} {result.checked_fact_count === 1 ? "fact" : "facts"} {first}{" "}
-          can't know. None revealed.
+    <span className="avatar" style={{ width: size, height: size, fontSize: size * 0.4 }} title={name}>
+      {initials}
+    </span>
+  );
+}
+
+// "Go-live Jan 15" replaced by "Go-live Jan 22" renders as "Go-live ~Jan 15~ → Jan 22".
+function ChangeLabel({ from, to }: { from: string; to: string }) {
+  const a = from.split(" ");
+  const b = to.split(" ");
+  let shared = 0;
+  while (shared < a.length - 1 && shared < b.length - 1 && a[shared] === b[shared]) shared++;
+  const prefix = a.slice(0, shared).join(" ");
+  return (
+    <>
+      {prefix && `${prefix} `}
+      <s>{a.slice(shared).join(" ")}</s> → {b.slice(shared).join(" ")}
+    </>
+  );
+}
+
+type Marker = { kind: "hold" | "private" | "new"; text: string };
+type ChipItem = { fact: Fact; previous?: Fact; markers: Marker[]; used?: boolean };
+
+export type FactContext = {
+  facts: Fact[];
+  meetings: Meeting[];
+  recipients: Person[];
+  suggestions: Record<string, Suggestion[]>;
+  busy: boolean;
+  onDecide: (factId: string, recipientId: string, status: ShareStatus) => void;
+};
+
+function FactSource(props: FactContext & { fact: Fact; previous?: Fact }) {
+  const { fact, previous } = props;
+  const meetingTitle = (id: string) => props.meetings.find((m) => m.id === id)?.title ?? "";
+  return (
+    <div className="source">
+      <p className="source-meta">
+        {fact.speaker} · {formatTime(fact.spoken_at)} · {meetingTitle(fact.source_meeting_id)}
+      </p>
+      <blockquote>“{fact.quote}”</blockquote>
+      {previous && (
+        <p className="source-meta">
+          Replaces “{previous.label}” ({meetingTitle(previous.source_meeting_id)}, {formatTime(previous.spoken_at)}). The
+          earlier record is kept.
         </p>
       )}
-      {result.findings.map((finding) => (
-        <div key={finding.fact_id} className="finding">
-          <div className="pair">
-            <div>
-              <span className="pair-label">Your sentence</span>
-              <q>{finding.matched_text ?? "(see message)"}</q>
-            </div>
-            <div>
-              <span className="pair-label">
-                Originally said by {finding.speaker} · {formatTime(finding.spoken_at)} · {finding.meeting_title}
+      <ul className="share-rows">
+        {props.recipients.map((r) => {
+          const status = fact.audience[r.id] ?? "unset";
+          const suggestion = props.suggestions[fact.id]?.find((s) => s.recipient_id === r.id);
+          return (
+            <li key={r.id}>
+              <span className="share-name">{firstName(r.name)}</span>
+              <span className={`share ${fact.company_restriction ? "restricted" : status}`}>
+                {fact.company_restriction ? "Legal hold" : SHARE_TEXT[status]}
               </span>
-              <q>{finding.quote}</q>
-            </div>
-          </div>
-          <p className="why">{finding.why}</p>
-          <p className="muted">
-            {finding.company_restriction
-              ? "Company rule (legal hold). No one can clear this."
-              : finding.status === "restricted"
-              ? `${first} isn't allowed to know this.`
-              : `Whether ${first} may know this is not decided yet.`}
-          </p>
-          {finding.status === "unset" && !finding.company_restriction && (
-            <div className="actions">
-              <button disabled={props.busy} onClick={() => props.onDecide(finding.fact_id, "cleared")}>
-                Allow for {first}
-              </button>
-              <button disabled={props.busy} onClick={() => props.onDecide(finding.fact_id, "restricted")}>
-                Keep restricted
-              </button>
-            </div>
-          )}
-        </div>
-      ))}
+              {status === "unset" && !fact.company_restriction && (
+                <span className="share-actions">
+                  {suggestion && suggestion.status !== "unset" && (
+                    <em title={suggestion.reason}>AI suggests: {SHARE_TEXT[suggestion.status]}</em>
+                  )}
+                  <button disabled={props.busy} onClick={() => props.onDecide(fact.id, r.id, "cleared")}>
+                    Can know
+                  </button>
+                  <button disabled={props.busy} onClick={() => props.onDecide(fact.id, r.id, "restricted")}>
+                    Keep private
+                  </button>
+                </span>
+              )}
+            </li>
+          );
+        })}
+      </ul>
     </div>
   );
 }
 
-export function DraftInputPanel({ draft, recipientName }: { draft: DraftResult; recipientName: string }) {
+function ChipList(props: FactContext & { items: ChipItem[]; empty: ReactNode }) {
+  const [openId, setOpenId] = useState<string | null>(null);
+  const open = props.items.find((item) => item.fact.id === openId);
+  if (props.items.length === 0) return <p className="empty">{props.empty}</p>;
   return (
-    <details className="ai-input" open>
-      <summary>
-        The AI only saw the {draft.input_facts.length} of {draft.total_fact_count} facts {firstName(recipientName)} can
-        know
-      </summary>
-      <p className="muted">
-        This is the exact fact list sent with this draft. No other facts and no transcript reached the AI.
-      </p>
-      <ul>
-        {draft.input_facts.map((fact) => (
-          <li key={fact.id}>{fact.text}</li>
+    <>
+      <div className="chips">
+        {props.items.map(({ fact, previous, markers, used }) => (
+          <button
+            key={fact.id}
+            className={`chip ${fact.id === openId ? "open" : ""} ${used ? "used" : ""}`}
+            aria-expanded={fact.id === openId}
+            title={used ? "Used in the current draft" : undefined}
+            onClick={() => setOpenId((id) => (id === fact.id ? null : fact.id))}
+          >
+            {previous ? <ChangeLabel from={previous.label} to={fact.label} /> : fact.label}
+            {markers.map((m) => (
+              <span key={m.kind} className={`marker ${m.kind}`}>
+                {m.text}
+              </span>
+            ))}
+          </button>
         ))}
-      </ul>
-      <details>
-        <summary>How the database enforces this</summary>
-        <pre>{POLICY_EXCERPT}</pre>
-      </details>
-    </details>
+      </div>
+      {open && <FactSource {...props} fact={open.fact} previous={open.previous} />}
+    </>
   );
 }
 
-const STATUS_LABEL: Record<ShareStatus, string> = { cleared: "can know", restricted: "can't know", unset: "not decided" };
+export type SyncState = { status: "idle" | "running" | "error"; message?: string };
+export type SyncSource = { kind: "ai" | "prepared"; at: string };
 
-export function FactList(props: {
-  facts: Fact[];
-  recipients: Recipient[];
-  suggestions: Record<string, Suggestion[]>;
-  busy: boolean;
-  onDecide: (factId: string, recipientId: string, status: ShareStatus) => Promise<void>;
-}) {
-  const pending = props.facts.flatMap((fact) =>
-    (props.suggestions[fact.id] ?? []).filter(
-      (s) => !fact.company_restriction && fact.audience[s.recipient_id]?.status === "unset" && s.status !== "unset",
-    ).map((s) => ({ fact, s })),
-  );
+export function MeetingCard(
+  props: FactContext & {
+    meeting: Meeting;
+    people: Person[];
+    syncState: SyncState;
+    source: SyncSource | null;
+    primary: boolean;
+    onSync: () => void;
+    onLoadPrepared: () => void;
+    onConfirmSuggestions: (() => void) | null;
+  },
+) {
+  const { meeting } = props;
+  const byId = new Map(props.facts.map((f) => [f.id, f]));
+  const fromMeeting = props.facts.filter((f) => f.source_meeting_id === meeting.id);
+  const attendees = props.people.filter((p) => meeting.attendee_ids.includes(p.id));
+  const running = props.syncState.status === "running";
+
+  const items: ChipItem[] = fromMeeting.map((fact) => {
+    const markers: Marker[] = [];
+    if (fact.company_restriction) markers.push({ kind: "private", text: "Legal hold" });
+    else if (props.recipients.some((r) => (fact.audience[r.id] ?? "unset") === "unset"))
+      markers.push({ kind: "hold", text: "Needs approval" });
+    return { fact, previous: fact.supersedes_fact_id ? byId.get(fact.supersedes_fact_id) : undefined, markers };
+  });
 
   return (
-    <>
-      {pending.length > 0 && (
-        <div className="banner muted">
-          {pending.length} AI {pending.length === 1 ? "suggestion" : "suggestions"} to review{" "}
-          <button
-            disabled={props.busy}
-            onClick={async () => {
-              for (const { fact, s } of pending) await props.onDecide(fact.id, s.recipient_id, s.status);
-            }}
-          >
-            Accept all {pending.length}
+    <section className="card meeting">
+      <div className="meeting-head">
+        <div className="meeting-id">
+          <p className="eyebrow">Today's meeting</p>
+          <h2>{meeting.title}</h2>
+          <div className="meeting-meta">
+            <span className="avatars">
+              {attendees.map((p) => (
+                <Avatar key={p.id} name={p.name} size={24} />
+              ))}
+            </span>
+            {attendees.map((p) => firstName(p.name)).join(", ")} · {formatTime(meeting.held_at)}
+          </div>
+        </div>
+        <div className="meeting-actions">
+          <button className={props.primary ? "primary" : ""} disabled={running || props.busy} onClick={props.onSync}>
+            {running ? (
+              <>
+                <span className="spinner" aria-hidden /> Reading transcript… about 30s
+              </>
+            ) : fromMeeting.length ? (
+              "Sync again"
+            ) : (
+              "Sync meeting"
+            )}
           </button>
+          {!running && fromMeeting.length === 0 && (
+            <button className="link" disabled={props.busy} onClick={props.onLoadPrepared}>
+              Skip: load prepared result
+            </button>
+          )}
+        </div>
+      </div>
+
+      {props.syncState.status === "error" && (
+        <p className="inline-error" role="alert">
+          Sync failed. {props.syncState.message} Try again, or load the prepared result.
+        </p>
+      )}
+
+      {fromMeeting.length > 0 && (
+        <div className="changes">
+          <p className="changes-head">
+            What changed
+            {props.source && (
+              <span className={`source-tag ${props.source.kind}`}>
+                {props.source.kind === "ai"
+                  ? `Read by AI at ${new Date(props.source.at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}`
+                  : "Prepared result, not AI"}
+              </span>
+            )}
+          </p>
+          <ChipList {...props} items={items} empty={null} />
+          {props.onConfirmSuggestions && (
+            <p className="suggest-row">
+              AI suggested who can know each item. Nothing is shared until you confirm.
+              <button disabled={props.busy} onClick={props.onConfirmSuggestions}>
+                Confirm suggestions
+              </button>
+            </p>
+          )}
         </div>
       )}
-      <ul className="facts">
-        {props.facts.map((fact) => (
-          <li key={fact.id} className="fact">
-            <p className="fact-text">
-              {fact.text} <span className="source-tag">{fact.id in props.suggestions ? "AI" : "Sample"}</span>
+
+      <details className="transcript">
+        <summary>View transcript</summary>
+        <pre>{meeting.raw_transcript}</pre>
+      </details>
+    </section>
+  );
+}
+
+export function PersonCard(
+  props: FactContext & { person: Person; selected: boolean; usedFactIds: Set<string>; onSelect: () => void },
+) {
+  const { person } = props;
+  const byId = new Map(props.facts.map((f) => [f.id, f]));
+  const superseded = new Set(props.facts.flatMap((f) => (f.supersedes_fact_id ? [f.supersedes_fact_id] : [])));
+
+  // What this person heard (a replaced fact shows through its replacement), plus replacements
+  // of things they heard that nobody has told them yet.
+  const updates = props.facts.filter(
+    (f) => f.supersedes_fact_id && byId.get(f.supersedes_fact_id)?.heard_by.includes(person.id) && !f.heard_by.includes(person.id),
+  );
+  const known = props.facts.filter((f) => f.heard_by.includes(person.id) && !superseded.has(f.id));
+  const items: ChipItem[] = [...updates, ...known].map((fact) => {
+    const status = fact.audience[person.id] ?? "unset";
+    const markers: Marker[] = [];
+    if (updates.includes(fact)) markers.push({ kind: "new", text: "New" });
+    if (fact.company_restriction) markers.push({ kind: "private", text: "Legal hold" });
+    else if (status === "unset") markers.push({ kind: "hold", text: "Needs approval" });
+    else if (status === "restricted") markers.push({ kind: "private", text: "Private" });
+    return {
+      fact,
+      previous: fact.supersedes_fact_id ? byId.get(fact.supersedes_fact_id) : undefined,
+      markers,
+      used: props.usedFactIds.has(fact.id),
+    };
+  });
+
+  return (
+    <article className={`card person ${props.selected ? "selected" : ""}`}>
+      <button className="person-head" role="radio" aria-checked={props.selected} onClick={props.onSelect}>
+        <Avatar name={person.name} size={40} />
+        <span className="person-id">
+          <strong>{person.name}</strong>
+          <span>
+            {person.role} · {person.org}
+          </span>
+        </span>
+        <span className={`tag ${person.is_external ? "customer" : "team"}`}>{person.is_external ? "Customer" : "Your team"}</span>
+        <span className={`check ${props.selected ? "on" : ""}`} aria-hidden>
+          ✓
+        </span>
+      </button>
+      <ChipList {...props} items={items} empty={`No meetings with ${firstName(person.name)} yet. Sync today's meeting.`} />
+    </article>
+  );
+}
+
+function marked(text: string, findings: Finding[]) {
+  const marks = findings
+    .flatMap((f) => {
+      const start = f.matched_text ? text.indexOf(f.matched_text) : -1;
+      return start < 0 ? [] : [{ start, end: start + f.matched_text!.length, kind: f.status === "restricted" ? "block" : "hold" }];
+    })
+    .sort((a, b) => a.start - b.start);
+  const out: ReactNode[] = [];
+  let at = 0;
+  for (const m of marks) {
+    if (m.start < at) continue;
+    out.push(text.slice(at, m.start), <mark key={m.start} className={m.kind}>{text.slice(m.start, m.end)}</mark>);
+    at = m.end;
+  }
+  out.push(text.slice(at), "\n");
+  return out;
+}
+
+// A transparent textarea over a mirrored copy of its text, so flagged phrases are marked in place.
+export function MarkedEditor(props: { value: string; onChange: (v: string) => void; findings: Finding[]; placeholder: string }) {
+  const [scrollTop, setScrollTop] = useState(0);
+  return (
+    <div className="editor">
+      <div className="editor-mirror" aria-hidden style={{ transform: `translateY(${-scrollTop}px)` }}>
+        {marked(props.value, props.findings)}
+      </div>
+      <textarea
+        value={props.value}
+        placeholder={props.placeholder}
+        onChange={(e) => props.onChange(e.target.value)}
+        onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+        maxLength={1800}
+        aria-label="Message"
+      />
+    </div>
+  );
+}
+
+export function CheckSummary(props: { result: CheckResult; recipient: Person; facts: Fact[] }) {
+  const { result } = props;
+  const name = firstName(props.recipient.name);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const title = {
+    block: `✕ Blocked for ${name}`,
+    hold: `! Needs approval before sending to ${name}`,
+    pass: `✓ Clear for ${name}`,
+  }[result.verdict];
+  return (
+    <div className={`verdict ${result.verdict}`} role="status">
+      <p className="verdict-title">{title}</p>
+      {result.findings.map((finding) => {
+        const label = props.facts.find((f) => f.id === finding.fact_id)?.label ?? finding.fact_key;
+        return (
+          <div key={finding.fact_id} className="finding">
+            <p>
+              <strong>{finding.company_restriction ? "Legal hold" : label}</strong> · {finding.why}{" "}
+              <button className="link" onClick={() => setOpenId((id) => (id === finding.fact_id ? null : finding.fact_id))}>
+                {openId === finding.fact_id ? "Hide source" : "View source"}
+              </button>
             </p>
-            <p className="muted small">
-              {fact.speaker} · {formatTime(fact.spoken_at)} · {fact.meeting_title}
-            </p>
-            <div className="badges">
-              {props.recipients.map((r) => {
-                const status = fact.audience[r.id]?.status ?? "unset";
-                const suggestion = props.suggestions[fact.id]?.find((s) => s.recipient_id === r.id);
-                const label = fact.company_restriction ? "legal hold" : STATUS_LABEL[status];
-                return (
-                  <div key={r.id} className={`badge ${fact.company_restriction ? "company" : status}`}>
-                    <span>
-                      {firstName(r.name)}: {label}
-                    </span>
-                    {status === "unset" && !fact.company_restriction && (
-                      <span className="badge-actions">
-                        {suggestion && suggestion.status !== "unset" && (
-                          <em title={suggestion.reason}>AI suggests: {STATUS_LABEL[suggestion.status]}</em>
-                        )}
-                        <button disabled={props.busy} onClick={() => props.onDecide(fact.id, r.id, "cleared")}>Can know</button>
-                        <button disabled={props.busy} onClick={() => props.onDecide(fact.id, r.id, "restricted")}>Can't know</button>
-                      </span>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
+            {openId === finding.fact_id && (
+              <div className="source">
+                <p className="source-meta">
+                  {finding.speaker} · {formatTime(finding.spoken_at)} · {finding.meeting_title}
+                </p>
+                <blockquote>“{finding.quote}”</blockquote>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export function AiInput({ draft, facts, recipientName }: { draft: DraftResult; facts: Fact[]; recipientName: string }) {
+  const label = (id: string) => facts.find((f) => f.id === id)?.label;
+  return (
+    <details className="ai-input">
+      <summary>View AI input</summary>
+      <p className="muted">
+        The draft for {recipientName} was written from these {draft.input_facts.length} of {draft.total_fact_count} facts
+        only. No transcript and no other fact reached the AI. Draft log {draft.log_id.slice(0, 8)}.
+      </p>
+      <ul>
+        {draft.input_facts.map((fact) => (
+          <li key={fact.id}>
+            <strong>{label(fact.id) ?? fact.fact_key}</strong>: {fact.text}
+            {draft.used_fact_ids.includes(fact.id) && <span className="used-tag">used</span>}
           </li>
         ))}
       </ul>
-    </>
+      <details>
+        <summary>How the database filters this</summary>
+        <pre>{POLICY_EXCERPT}</pre>
+      </details>
+    </details>
   );
 }

@@ -1,7 +1,8 @@
 # Parsel
 
-Parsel remembers facts from your meetings together with who each fact may be shared with, then checks an outgoing email against the recipient before you send it.
+Parsel keeps a per-person memory of your meetings: what each person heard, what has changed since, and who each fact may be shared with. It drafts each person's next update from that memory and checks the email before you send it.
 
+- **Memory:** every fact records who heard it, its source quote, and which earlier fact it replaces (`facts.supersedes_fact_id`). A new go-live date is shown as "Go-live Jan ~~15~~ → 22" on the card of everyone who heard the old one; the old row is kept.
 - **Drafting:** the AI only receives facts cleared for that recipient. Postgres Row Level Security does the filtering.
 - **Check before sending:** a separate AI call decides whether your text reveals a fact the recipient is not cleared for, and shows the source quote. The same sentence can be blocked for a client and fine for your VP.
 
@@ -11,13 +12,11 @@ Live demo: https://parsel-black.vercel.app (no login; each browser gets its own 
 
 Fictional deal: Minho (account manager) emails Rachel Lin (client, HB Bank) and Daniel Park (internal VP) after an internal meeting where finance approved a discount floor of 20% off list.
 
-1. Rachel is selected. The sample message contains "We can go as low as 80% of list." → **Check before sending** → blocked, with Daniel's quote ("twenty percent off list… one forty-four K").
-2. Switch to Daniel → re-checked automatically → clear to send.
-3. Switch back to Rachel → blocked again.
-4. **Draft for Rachel with AI** → the draft includes the go-live slip and omits the discount; the panel lists the 7 of 11 facts the model actually received.
-5. **Sync today's meeting with AI** → the transcript is re-read live; suggested sharing scopes stay unconfirmed until you click Allow/Restrict.
-
-On first load the demo uses prepared data from `seed_demo(true)` and labels it as such.
+1. First load: Rachel's card shows what she said on the Dec 2 call (short bullets with exact dates, pricing call Friday, go-live Jan 15). Daniel's card is empty; today's meeting is not synced.
+2. **Sync meeting** → the AI reads today's transcript (~30 s). New facts appear under "What changed", Rachel's card gains "Go-live Jan ~~15~~ → 22 · New", Daniel's card fills in. Sharing stays "Needs approval" until **Confirm suggestions**. **Skip: load prepared result** loads the same facts from `seed_demo(true)` and labels them "Prepared result, not AI".
+3. **Draft update for Rachel** → short bullets with the new date, no discount. Tags such as "Personalized format" and "New update" come from the ids the model reports using, filtered to the ids it was given; used memories are outlined on the card. **View AI input** lists the exact facts sent.
+4. Add "We can go as low as 80% of list." → **Check before sending** → blocked; the phrase is marked in the text with the source quote one click away.
+5. Select Daniel → the text is kept and re-checked → clear. Select Rachel → blocked. Changing recipients never regenerates the draft.
 
 ## Architecture
 
@@ -28,7 +27,7 @@ Browser (Vite + React, Vercel)
        └─ Edge Functions (called with the user's JWT; no service-role key)
             ├─ check  → restricted_facts_for(recipient) → Claude → verdict
             ├─ draft  → cleared_facts_for(recipient)    → Claude → draft + draft_logs row
-            └─ sync   → meeting transcript               → Claude → facts (sharing 'unset')
+            └─ sync   → transcript + earlier facts       → Claude → facts with label and supersedes link (sharing 'unset')
 ```
 
 Permission boundaries:
@@ -85,13 +84,16 @@ What was run on 2026-12-10 against the hosted project:
 | `check`, Rachel, "Let's finalize pricing on Friday." | pass |
 | `draft`, Rachel | 7 of 11 facts sent; no discount, quota, legal-hold or SE-option terms in the output |
 | `sync` | 5 facts with the expected suggestions (answer key §1), legal hold marked company-restricted, ~30 s |
-| Deployed UI | block → pass → block on recipient switch; editing text invalidates the previous result; dedicated-engineer line → hold |
+| Deployed UI (before the memory-card redesign) | block → pass → block on recipient switch; editing text invalidates the previous result; dedicated-engineer line → hold |
+| `sync` with earlier facts (2026-12-10, live) | "Go-live Jan 22" linked as replacing "Go-live Jan 15"; no other supersede links |
+| `draft` after sync and confirmation (live) | Rachel: 7 facts sent, `preference_fact_ids` = her bullets/dates preference, no discount. Daniel: 10 facts sent, discount authority included |
 
 Not yet verified: the reworded and 25%-variant cases in `answer_key.md` §8–9, repeated runs beyond those listed, and behaviour under many concurrent visitors. `prompts/test_prompts.py` is the offline/API test runner for the prompts; its stored results predate this deployment.
 
 ## Known limitations
 
 - The check is an AI judgement. It can miss or over-flag paraphrases; repeated-run stability is only verified for the cases above.
-- AI suggestions from Sync are kept in the browser (localStorage), not in the database.
+- AI suggestions from Sync, and whether today's facts came from AI or the prepared seed, are kept in the browser (localStorage), not in the database.
+- The supersede link and chip labels come from the AI on a live Sync; a wrong or missing link shows as two separate chips.
 - Anonymous sign-ins are rate-limited per IP by Supabase; a crowded venue network may hit the limit.
 - Demo data is fictional. No email is sent.
