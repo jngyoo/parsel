@@ -1,10 +1,10 @@
 import { generateJson } from "../_shared/ai.ts";
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { userClient } from "../_shared/db.ts";
-import { HttpError, serve } from "../_shared/http.ts";
+import { HttpError, requireUuid, serve } from "../_shared/http.ts";
 
-const MEETING_KEY = "meeting_2026_12_10_internal";
-const RECIPIENT_KEYS = ["rachel", "vp"];
+// The demo answer key covers only Rachel and Daniel, so demo meetings keep proposing for those two.
+const DEMO_RECIPIENT_KEYS = ["rachel", "vp"];
 
 type Audience = { person_key: string; status: "cleared" | "restricted" | "unset"; reason: string };
 type IngestFact = {
@@ -84,20 +84,47 @@ const INGEST_SCHEMA = {
   },
 };
 
-serve(async (req) => {
+serve(async (req, body) => {
   const db = userClient(req);
+  const meetingId = requireUuid(body.meeting_id, "meeting_id");
 
   const { data: meeting, error: meetingError } = await db
     .from("meetings")
-    .select("id, held_at, attendee_ids, raw_transcript, synced_transcript_sha256")
-    .eq("meeting_key", MEETING_KEY)
+    .select("id, source, held_at, attendee_ids, raw_transcript, synced_transcript_sha256")
+    .eq("id", meetingId)
     .maybeSingle();
   if (meetingError) throw meetingError;
-  if (!meeting?.raw_transcript) throw new HttpError(404, "Meeting transcript not found. Reset the demo first.");
+  if (!meeting) throw new HttpError(404, "Meeting not found. Reload the page.");
+
+  try {
+    const result = await syncMeeting(db, meeting);
+    await setSyncStatus(db, meeting.id, "synced", null);
+    return result;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : (err as { message?: string })?.message ?? String(err);
+    // Best effort: the original error is what the caller needs to see.
+    await setSyncStatus(db, meeting.id, "failed", message.slice(0, 200)).catch(() => undefined);
+    throw err;
+  }
+});
+
+type MeetingRow = {
+  id: string;
+  source: string;
+  held_at: string;
+  attendee_ids: string[];
+  raw_transcript: string | null;
+  synced_transcript_sha256: string | null;
+};
+
+async function syncMeeting(db: SupabaseClient, meeting: MeetingRow) {
+  if (!meeting.raw_transcript) throw new HttpError(422, "This meeting has no transcript. Import it again.");
 
   const { data: people, error: peopleError } = await db.from("people").select("id, person_key, name, role, org, is_external");
   if (peopleError) throw peopleError;
-  const recipients = people.filter((p) => RECIPIENT_KEYS.includes(p.person_key));
+  const recipients = meeting.source === "demo"
+    ? people.filter((p) => DEMO_RECIPIENT_KEYS.includes(p.person_key))
+    : people.filter((p) => p.person_key !== "me");
   const attendees = people.filter((p) => meeting.attendee_ids.includes(p.id)).map((p) => p.name);
 
   // The stored facts already come from this exact transcript: return them instead of re-extracting.
@@ -106,19 +133,27 @@ serve(async (req) => {
     return { status: "already_synced", facts: await currentFacts(db, meeting.id), ignored: [], speaker_map: [] };
   }
 
+  // Only facts from meetings held before this one can be superseded by it.
+  const { data: earlierMeetings, error: earlierMeetingsError } = await db
+    .from("meetings")
+    .select("id")
+    .lt("held_at", meeting.held_at);
+  if (earlierMeetingsError) throw earlierMeetingsError;
   const { data: earlierFacts, error: earlierError } = await db
     .from("facts")
     .select("id, fact_key, label, text")
-    .neq("source_meeting_id", meeting.id);
+    .in("source_meeting_id", earlierMeetings.map((m) => m.id));
   if (earlierError) throw earlierError;
   const earlierIdByKey = new Map(earlierFacts.map((f) => [f.fact_key, f.id]));
 
+  // Recipients are keyed by database id (imported people have no person_key); the prompt's
+  // person_key field carries that id.
   const result = await generateJson<IngestOutput>(
     "ingest",
     {
       transcript: meeting.raw_transcript,
       attendees,
-      recipients: recipients.map(({ person_key, name, role, org, is_external }) => ({ person_key, name, role, org, is_external })),
+      recipients: recipients.map(({ id, name, role, org, is_external }) => ({ person_key: id, name, role, org, is_external })),
       earlier_facts: earlierFacts.map(({ fact_key, label, text }) => ({ fact_key, label, text })),
     },
     INGEST_SCHEMA,
@@ -139,7 +174,7 @@ serve(async (req) => {
     company_restriction: fact.company_restriction,
     supersedes_fact_id: fact.supersedes_fact_key ? earlierIdByKey.get(fact.supersedes_fact_key) ?? null : null,
     suggestions: recipients.map((r) => {
-      const a = fact.audience.find((x) => x.person_key === r.person_key);
+      const a = fact.audience.find((x) => x.person_key === r.id);
       return { recipient_id: r.id, status: a?.status ?? null, reason: a?.reason ?? null };
     }),
   }));
@@ -160,7 +195,12 @@ serve(async (req) => {
     ignored: result.ignored,
     speaker_map: result.speaker_map,
   };
-});
+}
+
+async function setSyncStatus(db: SupabaseClient, meetingId: string, status: "synced" | "failed", error: string | null) {
+  const { error: updateError } = await db.from("meetings").update({ sync_status: status, sync_error: error }).eq("id", meetingId);
+  if (updateError) throw updateError;
+}
 
 // Current (not superseded) facts of the meeting, with the stored AI proposals as suggestions.
 async function currentFacts(db: SupabaseClient, meetingId: string) {

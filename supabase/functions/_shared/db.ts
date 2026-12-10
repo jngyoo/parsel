@@ -21,7 +21,7 @@ export async function loadRecipient(db: SupabaseClient, recipientId: string): Pr
     .eq("id", recipientId)
     .maybeSingle();
   if (error) throw error;
-  if (!data) throw new HttpError(404, "Recipient not found. Reset the demo and try again.");
+  if (!data) throw new HttpError(404, "Recipient not found. Reload the page and try again.");
   return data;
 }
 

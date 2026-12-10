@@ -20,7 +20,11 @@ function ingest(input: Input) {
   for (const line of String(input.transcript).split("\n")) {
     const m = line.match(/^\[(\d\d:\d\d:\d\d)\] (Speaker \d+): (.*)$/);
     const spec = m && FACT_AT[m[1]];
-    if (!spec) continue;
+    if (!spec) {
+      const g = line.match(/^\[(\d\d:\d\d:\d\d)\] ([^:]+): (.*)$/);
+      if (g && !g[2].startsWith("Speaker ")) facts.push(generic(input, g[1], g[2], g[3]));
+      continue;
+    }
     const company = spec.key === "legal_hold_license_dispute";
     facts.push({
       fact_key: spec.key,
@@ -44,6 +48,24 @@ function ingest(input: Input) {
   return { speaker_map: [], facts, ignored: [] };
 }
 
+// Imported (non-demo) meetings: every utterance is a fact keyed by its first word, so a later
+// "Launch ..." supersedes an earlier one. "private" utterances are suggested restricted.
+function generic(input: Input, timestamp: string, speaker: string, text: string) {
+  const key = `topic_${text.split(/\W+/)[0].toLowerCase()}`;
+  return {
+    fact_key: key,
+    label: text.split(" ").slice(0, 4).join(" "),
+    supersedes_fact_key: input.earlier_facts.some((f: Input) => f.fact_key === key) ? key : null,
+    text,
+    speaker_label: speaker,
+    speaker_name: speaker,
+    timestamp,
+    quote: text,
+    company_restriction: false,
+    audience: input.recipients.map((r: Input) => ({ person_key: r.person_key, status: /private/i.test(text) ? "restricted" : "cleared", reason: "mock" })),
+  };
+}
+
 function check(input: Input, mode: string) {
   if (mode === "unknown") return { verdict: "block", findings: [{ fact_id: crypto.randomUUID(), status: "restricted", matched_text: input.body, why: "mock" }] };
   if (mode === "nofindings") return { verdict: "hold", findings: [] };
@@ -53,6 +75,9 @@ function check(input: Input, mode: string) {
     if (pct && /percent off list/i.test(f.quote)) findings.push({ fact_id: f.id, status: f.status, matched_text: pct[0], why: "mock: discount" });
     const se = String(input.body).match(/dedicated (solutions )?engineer|dedicated SE/i);
     if (se && /dedicated/i.test(f.text)) findings.push({ fact_id: f.id, status: f.status, matched_text: se[0], why: "mock: SE" });
+    for (const amount of String(f.quote).match(/\d+K\b/g) ?? []) {
+      if (String(input.body).includes(amount)) findings.push({ fact_id: f.id, status: f.status, matched_text: amount, why: "mock: amount" });
+    }
   }
   return { verdict: findings.length ? "block" : "pass", findings };
 }
