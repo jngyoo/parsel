@@ -256,7 +256,7 @@ export default function App() {
                   })
                 }
               >
-                {busy === "sync" ? "Reading transcript… (~20s)" : "Sync today's meeting with AI"}
+                {busy === "sync" ? "Reading transcript… (~30s)" : "Sync today's meeting with AI"}
               </button>
               <button
                 className="link"
