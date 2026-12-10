@@ -211,6 +211,7 @@ DECLARE
   v_versioned int := 0;
   v_added     int := 0;
   v_removed   int := 0;
+  v_chain_id  uuid;
 BEGIN
   IF v_owner IS NULL THEN
     RAISE EXCEPTION 'Authentication required.' USING ERRCODE = '42501';
@@ -259,6 +260,25 @@ BEGIN
       WHERE fa.fact_id = v_match.id
         AND fa.recipient_id = s.recipient_id
         AND fa.owner_id = v_owner;
+
+      -- Follow a retimed utterance, so a later edit at its new time is versioned against it.
+      -- Same-meeting earlier versions move too, oldest first, to keep the supersession time order.
+      IF (v_item->>'spoken_at') IS NOT NULL AND v_match.spoken_at <> (v_item->>'spoken_at')::timestamptz THEN
+        FOR v_chain_id IN
+          WITH RECURSIVE chain(id, depth) AS (
+            SELECT v_match.id, 0
+            UNION ALL
+            SELECT p.id, c.depth + 1
+            FROM chain c
+            JOIN public.facts g ON g.id = c.id
+            JOIN public.facts p ON p.id = g.supersedes_fact_id AND p.source_meeting_id = p_meeting_id
+            WHERE c.depth < 100
+          )
+          SELECT id FROM chain ORDER BY depth DESC
+        LOOP
+          UPDATE public.facts SET spoken_at = (v_item->>'spoken_at')::timestamptz WHERE id = v_chain_id;
+        END LOOP;
+      END IF;
 
       -- A newly detected company prohibition only tightens access.
       IF v_company AND NOT v_match.company_restriction THEN

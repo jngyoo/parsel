@@ -206,6 +206,25 @@ BEGIN
   v_results := v_results || jsonb_build_object('test_no', 12, 'check_name', 'Retimed transcript: new utterance at SE fact''s old time',
     'expected', 'added=1, versioned=0; SE row kept, cleared/user_confirmed', 'actual', v_res::text || '; se=' || v_by);
 
+  -- #13 The retimed SE utterance is then edited at its new time: versioned against the SE fact, not added unlinked.
+  UPDATE public.meetings SET raw_transcript = replace(raw_transcript, 'engineer for the first thirty days', 'engineer for the first sixty days')
+  WHERE id = v_m10;
+  SELECT encode(sha256(convert_to(raw_transcript, 'UTF8')), 'hex') INTO v_sha FROM public.meetings WHERE id = v_m10;
+  SELECT jsonb_agg(CASE WHEN normalize_quote(e->>'quote') = normalize_quote(f.quote)
+                        THEN e || jsonb_build_object('quote', replace(f.quote, 'thirty days', 'sixty days')) ELSE e END)
+    INTO v_extract FROM jsonb_array_elements(v_extract) e, public.facts f WHERE f.id = v_se;
+  v_res := public.apply_sync(v_m10, v_sha, v_extract);
+  SELECT id INTO v_new_discount FROM public.facts WHERE supersedes_fact_id = v_se;
+  SELECT string_agg(status || '/' || decided_by, ',') INTO v_status FROM public.fact_audience WHERE fact_id = v_new_discount;
+  IF (v_res->>'versioned')::int <> 1 OR (v_res->>'added')::int <> 0 OR v_new_discount IS NULL
+     OR NOT EXISTS (SELECT 1 FROM public.facts WHERE id = v_se)
+     OR v_status <> 'unset/ai_suggested,unset/ai_suggested' THEN
+    RAISE EXCEPTION '[Test 13 FAILED] res=% new=%', v_res, v_status;
+  END IF;
+  v_results := v_results || jsonb_build_object('test_no', 13, 'check_name', 'Retimed SE utterance edited at its new time',
+    'expected', 'versioned=1, added=0; new fact supersedes SE, unset/ai_suggested; SE row kept',
+    'actual', v_res::text || '; new=' || v_status);
+
   -- #9 Company restriction survives Sync and cannot be cleared by the user.
   BEGIN
     UPDATE public.fact_audience SET status = 'cleared', decided_by = 'user_confirmed' WHERE fact_id = v_legal AND recipient_id = v_vp;
