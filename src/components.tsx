@@ -109,6 +109,17 @@ function FactSource(props: FactContext & { fact: Fact; previous?: Fact }) {
   );
 }
 
+export type PendingSuggestion = Suggestion & { factId: string };
+
+// AI proposals the user has not decided yet (company restrictions are never proposable).
+export function pendingSuggestions(facts: Fact[], suggestions: Record<string, Suggestion[]>): PendingSuggestion[] {
+  return facts.flatMap((fact) =>
+    (suggestions[fact.id] ?? [])
+      .filter((s) => !fact.company_restriction && s.status !== "unset" && fact.audience[s.recipient_id] === "unset")
+      .map((s) => ({ factId: fact.id, ...s })),
+  );
+}
+
 function ChipList(props: FactContext & { items: ChipItem[]; empty: ReactNode }) {
   const [openId, setOpenId] = useState<string | null>(null);
   const open = props.items.find((item) => item.fact.id === openId);
@@ -148,9 +159,11 @@ export function MeetingCard(
     syncState: SyncState;
     source: SyncSource | null;
     primary: boolean;
-    onSync: () => void;
-    onLoadPrepared: () => void;
+    onSync: (() => void) | null;
+    onLoadPrepared?: () => void;
     onConfirmSuggestions: (() => void) | null;
+    eyebrow?: string;
+    syncLabel?: string;
   },
 ) {
   const { meeting } = props;
@@ -171,7 +184,7 @@ export function MeetingCard(
     <section className="card meeting">
       <div className="meeting-head">
         <div className="meeting-id">
-          <p className="eyebrow">Today's meeting</p>
+          <p className="eyebrow">{props.eyebrow ?? "Today's meeting"}</p>
           <h2>{meeting.title}</h2>
           <div className="meeting-meta">
             <span className="avatars">
@@ -183,18 +196,18 @@ export function MeetingCard(
           </div>
         </div>
         <div className="meeting-actions">
-          <button className={props.primary ? "primary" : ""} disabled={running || props.busy} onClick={props.onSync}>
-            {running ? (
-              <>
-                <span className="spinner" aria-hidden /> Reading transcript… about 30s
-              </>
-            ) : fromMeeting.length ? (
-              "Sync again"
-            ) : (
-              "Sync meeting"
-            )}
-          </button>
-          {!running && fromMeeting.length === 0 && (
+          {props.onSync && (
+            <button className={props.primary ? "primary" : ""} disabled={running || props.busy} onClick={props.onSync}>
+              {running ? (
+                <>
+                  <span className="spinner" aria-hidden /> Reading transcript… about 30s
+                </>
+              ) : (
+                props.syncLabel ?? (fromMeeting.length ? "Sync again" : "Sync meeting")
+              )}
+            </button>
+          )}
+          {props.onLoadPrepared && !running && fromMeeting.length === 0 && (
             <button className="link" disabled={props.busy} onClick={props.onLoadPrepared}>
               Skip: load prepared result
             </button>
@@ -204,7 +217,7 @@ export function MeetingCard(
 
       {props.syncState.status === "error" && (
         <p className="inline-error" role="alert">
-          Sync failed. {props.syncState.message} Try again, or load the prepared result.
+          Sync failed. {props.syncState.message} {props.onLoadPrepared ? "Try again, or load the prepared result." : "Retry, or reload the page."}
         </p>
       )}
 
@@ -240,8 +253,43 @@ export function MeetingCard(
   );
 }
 
+export const SOURCE_TEXT: Record<Meeting["source"], string> = { demo: "Demo", granola: "Granola", wispr: "Wispr Flow" };
+
+export type MeetingStatus = Meeting["sync_status"] | "syncing";
+
+export function meetingStatusText(status: MeetingStatus) {
+  return { pending: "Waiting to sync", syncing: "Syncing…", synced: "Synced", failed: "Sync failed" }[status];
+}
+
+// One collapsed row for an older meeting: source, title, date, sync status and Retry when it failed.
+export function MeetingRow(props: { meeting: Meeting; status: MeetingStatus; busy: boolean; onRetry: () => void }) {
+  const { meeting, status } = props;
+  return (
+    <li className="meeting-row">
+      <span className="muted">{SOURCE_TEXT[meeting.source]}</span>
+      <strong>{meeting.title}</strong>
+      <span className="muted">{formatTime(meeting.held_at)}</span>
+      <span className={`sync-status ${status}`} title={meeting.sync_error ?? undefined}>
+        {status === "syncing" && <span className="spinner" aria-hidden />} {meetingStatusText(status)}
+      </span>
+      {status === "failed" && (
+        <button disabled={props.busy} onClick={props.onRetry}>
+          Retry
+        </button>
+      )}
+    </li>
+  );
+}
+
 export function PersonCard(
-  props: FactContext & { person: Person; selected: boolean; usedFactIds: Set<string>; onSelect: () => void },
+  props: FactContext & {
+    person: Person;
+    selected: boolean;
+    usedFactIds: Set<string>;
+    onSelect: () => void;
+    onToggleExternal?: () => void;
+    emptyText?: string;
+  },
 ) {
   const { person } = props;
   const byId = new Map(props.facts.map((f) => [f.id, f]));
@@ -268,22 +316,35 @@ export function PersonCard(
     };
   });
 
+  const tagClass = `tag ${person.is_external ? "customer" : "team"}`;
+  const tagText = person.is_external ? "Customer" : "Your team";
+  const roleOrg = [person.role, person.org].filter(Boolean).join(" · ");
+  const head = (
+    <button className="person-head" role="radio" aria-checked={props.selected} onClick={props.onSelect}>
+      <Avatar name={person.name} size={40} />
+      <span className="person-id">
+        <strong>{person.name}</strong>
+        {roleOrg && <span>{roleOrg}</span>}
+      </span>
+      {!props.onToggleExternal && <span className={tagClass}>{tagText}</span>}
+      <span className={`check ${props.selected ? "on" : ""}`} aria-hidden>
+        ✓
+      </span>
+    </button>
+  );
   return (
     <article className={`card person ${props.selected ? "selected" : ""}`}>
-      <button className="person-head" role="radio" aria-checked={props.selected} onClick={props.onSelect}>
-        <Avatar name={person.name} size={40} />
-        <span className="person-id">
-          <strong>{person.name}</strong>
-          <span>
-            {person.role} · {person.org}
-          </span>
-        </span>
-        <span className={`tag ${person.is_external ? "customer" : "team"}`}>{person.is_external ? "Customer" : "Your team"}</span>
-        <span className={`check ${props.selected ? "on" : ""}`} aria-hidden>
-          ✓
-        </span>
-      </button>
-      <ChipList {...props} items={items} empty={`No meetings with ${firstName(person.name)} yet. Sync today's meeting.`} />
+      {props.onToggleExternal ? (
+        <div className="person-top">
+          {head}
+          <button className={tagClass} disabled={props.busy} onClick={props.onToggleExternal} title="Switch between Customer and Your team">
+            {tagText}
+          </button>
+        </div>
+      ) : (
+        head
+      )}
+      <ChipList {...props} items={items} empty={props.emptyText ?? `No meetings with ${firstName(person.name)} yet. Sync today's meeting.`} />
     </article>
   );
 }

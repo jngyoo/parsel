@@ -1,17 +1,28 @@
 import { createClient, FunctionsHttpError } from "@supabase/supabase-js";
 
+export type Workspace = "demo" | "mine";
+export const workspace: Workspace = new URLSearchParams(location.search).get("workspace") === "mine" ? "mine" : "demo";
+
+// My workspace keeps its own anonymous session (separate storage key), so it never shares a user
+// with the demo; RLS keeps each user's rows apart.
 export const supabase = createClient(
   import.meta.env.VITE_SUPABASE_URL,
   import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+  workspace === "mine" ? { auth: { storageKey: "parsel-mine" } } : undefined,
 );
 
 export type ShareStatus = "cleared" | "restricted" | "unset";
 
 export type Person = { id: string; person_key: string; name: string; role: string; org: string; is_external: boolean };
 
+export type SyncStatus = "pending" | "synced" | "failed";
+
 export type Meeting = {
   id: string;
-  meeting_key: string;
+  meeting_key: string | null;
+  source: "demo" | "granola" | "wispr";
+  sync_status: SyncStatus;
+  sync_error: string | null;
   title: string;
   held_at: string;
   attendee_ids: string[];
@@ -60,9 +71,15 @@ export type DraftResult = {
   preference_fact_ids: string[];
 };
 
-export type SyncResult = { facts: { id: string; suggestions: Suggestion[] }[] };
+export type SyncResult = { status: "synced" | "already_synced"; facts: { id: string; suggestions: Suggestion[] }[] };
 
-export type DemoState = { people: Person[]; recipients: Person[]; meetings: Meeting[]; facts: Fact[] };
+export type WorkspaceState = {
+  people: Person[];
+  recipients: Person[];
+  meetings: Meeting[];
+  facts: Fact[];
+  suggestions: Record<string, Suggestion[]>;
+};
 
 export const RECIPIENT_KEYS = ["rachel", "vp"];
 export const SYNC_MEETING_KEY = "meeting_2026_12_10_internal";
@@ -72,7 +89,7 @@ export async function ensureSession(): Promise<void> {
   const { data } = await supabase.auth.getSession();
   if (data.session) return;
   const { error } = await supabase.auth.signInAnonymously();
-  if (error) throw new Error(`Could not start a demo session: ${error.message}`);
+  if (error) throw new Error(`Could not start a session: ${error.message}`);
 }
 
 // withTodaysFacts=false leaves today's meeting un-synced; true loads the prepared (non-AI) result.
@@ -81,14 +98,17 @@ export async function resetDemo(withTodaysFacts: boolean): Promise<void> {
   if (error) throw new Error(`Reset failed: ${error.message}`);
 }
 
-export async function loadDemoState(): Promise<DemoState> {
+export async function loadState(): Promise<WorkspaceState> {
   const [peopleRes, meetingsRes, factsRes] = await Promise.all([
     supabase.from("people").select("id, person_key, name, role, org, is_external"),
-    supabase.from("meetings").select("id, meeting_key, title, held_at, attendee_ids, raw_transcript").order("held_at"),
+    supabase
+      .from("meetings")
+      .select("id, meeting_key, source, sync_status, sync_error, title, held_at, attendee_ids, raw_transcript")
+      .order("held_at"),
     supabase
       .from("facts")
       .select(
-        "id, fact_key, label, text, speaker, spoken_at, quote, company_restriction, source_meeting_id, supersedes_fact_id, heard_by, fact_audience(recipient_id, status)",
+        "id, fact_key, label, text, speaker, spoken_at, quote, company_restriction, source_meeting_id, supersedes_fact_id, heard_by, fact_audience(recipient_id, status, suggested_status, suggestion_reason)",
       )
       .order("spoken_at"),
   ]);
@@ -96,15 +116,25 @@ export async function loadDemoState(): Promise<DemoState> {
   if (meetingsRes.error) throw new Error(`Could not load meetings: ${meetingsRes.error.message}`);
   if (factsRes.error) throw new Error(`Could not load facts: ${factsRes.error.message}`);
 
-  const facts: Fact[] = factsRes.data.map(({ fact_audience, ...row }) => ({
-    ...row,
-    label: row.label ?? row.text,
-    audience: Object.fromEntries(
-      (fact_audience as { recipient_id: string; status: ShareStatus }[]).map((a) => [a.recipient_id, a.status]),
-    ),
-  }));
-  const recipients = RECIPIENT_KEYS.flatMap((key) => peopleRes.data.filter((p) => p.person_key === key));
-  return { people: peopleRes.data, recipients, meetings: meetingsRes.data, facts };
+  type AudienceRow = { recipient_id: string; status: ShareStatus; suggested_status: ShareStatus | null; suggestion_reason: string | null };
+  const suggestions: Record<string, Suggestion[]> = {};
+  const facts: Fact[] = factsRes.data.map(({ fact_audience, ...row }) => {
+    const rows = fact_audience as AudienceRow[];
+    suggestions[row.id] = rows.flatMap((a) =>
+      a.suggested_status ? [{ recipient_id: a.recipient_id, status: a.suggested_status, reason: a.suggestion_reason ?? "" }] : [],
+    );
+    return { ...row, label: row.label ?? row.text, audience: Object.fromEntries(rows.map((a) => [a.recipient_id, a.status])) };
+  });
+  const people: Person[] = peopleRes.data;
+  const meetings: Meeting[] = meetingsRes.data;
+  const recipients = workspace === "mine" ? byLatestMeeting(people.filter((p) => p.person_key !== "me"), meetings) : RECIPIENT_KEYS.flatMap((key) => people.filter((p) => p.person_key === key));
+  return { people, recipients, meetings, facts, suggestions };
+}
+
+// People who were in the most recent meeting come first; people without meetings go last.
+function byLatestMeeting(people: Person[], meetings: Meeting[]): Person[] {
+  const last = (p: Person) => Math.max(0, ...meetings.filter((m) => m.attendee_ids.includes(p.id)).map((m) => Date.parse(m.held_at)));
+  return [...people].sort((a, b) => last(b) - last(a));
 }
 
 export async function decideShare(factId: string, recipientId: string, status: ShareStatus): Promise<void> {
@@ -114,6 +144,38 @@ export async function decideShare(factId: string, recipientId: string, status: S
     .eq("fact_id", factId)
     .eq("recipient_id", recipientId);
   if (error) throw new Error(`Could not save the sharing decision: ${error.message}`);
+}
+
+export async function syncMeeting(meetingId: string): Promise<SyncResult> {
+  return callFunction<SyncResult>("sync", { meeting_id: meetingId });
+}
+
+export async function createMe(name: string): Promise<void> {
+  const { error } = await supabase.from("people").insert({ person_key: "me", name, role: "", org: "", is_external: false });
+  if (error) throw new Error(`Could not save your name: ${error.message}`);
+}
+
+export async function hasImportKey(): Promise<boolean> {
+  const { count, error } = await supabase.from("import_tokens").select("owner_id", { count: "exact", head: true });
+  if (error) throw new Error(`Could not check your import key: ${error.message}`);
+  return (count ?? 0) > 0;
+}
+
+// Returns the plaintext key once; only its hash is stored. A new key replaces the previous one.
+export async function createImportKey(): Promise<string> {
+  const { data, error } = await supabase.rpc("create_import_token");
+  if (error) throw new Error(`Could not create an import key: ${error.message}`);
+  return data as string;
+}
+
+export async function setExternal(personId: string, isExternal: boolean): Promise<void> {
+  const { error } = await supabase.from("people").update({ is_external: isExternal }).eq("id", personId);
+  if (error) throw new Error(`Could not update the person: ${error.message}`);
+}
+
+export async function deleteMyData(): Promise<void> {
+  const { error } = await supabase.rpc("delete_my_data");
+  if (error) throw new Error(`Could not delete your data: ${error.message}`);
 }
 
 export async function callFunction<T>(name: "check" | "draft" | "sync", body: Record<string, unknown>): Promise<T> {
