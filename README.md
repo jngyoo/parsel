@@ -33,6 +33,17 @@ For a quick walkthrough, choose **Skip: load prepared result**. The app explicit
 
 On a fresh session, the app starts before today's meeting has been synced. Rachel's existing memories come from the earlier customer call. Live Sync adds new facts and sharing proposals; prepared mode loads the fixture directly.
 
+## My workspace
+
+`?workspace=mine` runs the same memory, sharing, draft and check flow on your own meetings. It uses a separate anonymous session (storage key `parsel-mine`), so it never shares data with the demo, and it never loads the demo seed.
+
+1. Enter your name as it appears in your meetings.
+2. **Create import key**, copy it, and save it with `mkdir -p ~/.parsel && pbpaste > ~/.parsel/import-token`. Only its SHA-256 is stored; a new key replaces the old one.
+3. Import a meeting: `node scripts/import-meeting.mjs meeting.json`, where `meeting.json` is `{ "source": "granola" | "wispr", "external_id", "title", "held_at", "attendees": [names], "transcript" }`. Re-importing the same `external_id` prints `already imported`. Attendees are matched to your people by name (case-insensitive); unknown names become new people tagged Customer.
+4. On load, pending meetings are synced one at a time, oldest first, so a later meeting can supersede facts from an earlier one. A failed Sync shows Retry.
+
+Only meetings in a Granola or Wispr Flow folder named "Parsel" are meant to be imported (the export step that calls the script is not part of this repo). Transcripts are stored in Supabase and sent to the Anthropic API. **Delete all my data** removes every row you own, including the import key.
+
 ## Architecture
 
 ```
@@ -116,7 +127,7 @@ Not yet verified: the reworded and 25%-variant cases in `answer_key.md` §8–9,
 ## Known limitations
 
 - The check is an AI judgement. It can miss or over-flag paraphrases; repeated-run stability is only verified for the cases above.
-- The UI reads Sync suggestions, and whether today's facts came from AI or the prepared seed, from the browser (localStorage). Suggestions are also stored in `fact_audience.suggested_status`, which the UI does not read yet.
+- AI sharing suggestions are read from `fact_audience.suggested_status`. Whether the demo's facts came from AI or the prepared seed is kept in the browser (localStorage).
 - The supersede link and chip labels come from the AI on a live Sync; a wrong or missing link shows as two separate chips.
 - Anonymous sign-ins are rate-limited per IP by Supabase; a crowded venue network may hit the limit.
 - Demo data is fictional. No email is sent.
