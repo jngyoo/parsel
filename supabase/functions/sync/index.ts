@@ -8,6 +8,8 @@ const RECIPIENT_KEYS = ["rachel", "vp"];
 type Audience = { person_key: string; status: "cleared" | "restricted" | "unset"; reason: string };
 type IngestFact = {
   fact_key: string;
+  label: string;
+  supersedes_fact_key: string | null;
   text: string;
   speaker_label: string;
   speaker_name: string | null;
@@ -42,9 +44,11 @@ const INGEST_SCHEMA = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["fact_key", "text", "speaker_label", "speaker_name", "timestamp", "quote", "company_restriction", "audience"],
+        required: ["fact_key", "label", "supersedes_fact_key", "text", "speaker_label", "speaker_name", "timestamp", "quote", "company_restriction", "audience"],
         properties: {
           fact_key: { type: "string" },
+          label: { type: "string" },
+          supersedes_fact_key: nullableString,
           text: { type: "string" },
           speaker_label: { type: "string" },
           speaker_name: nullableString,
@@ -95,12 +99,20 @@ serve(async (req) => {
   const recipients = people.filter((p) => RECIPIENT_KEYS.includes(p.person_key));
   const attendees = people.filter((p) => meeting.attendee_ids.includes(p.id)).map((p) => p.name);
 
+  const { data: earlierFacts, error: earlierError } = await db
+    .from("facts")
+    .select("id, fact_key, label, text")
+    .neq("source_meeting_id", meeting.id);
+  if (earlierError) throw earlierError;
+  const earlierIdByKey = new Map(earlierFacts.map((f) => [f.fact_key, f.id]));
+
   const result = await generateJson<IngestOutput>(
     "ingest",
     {
       transcript: meeting.raw_transcript,
       attendees,
       recipients: recipients.map(({ person_key, name, role, org, is_external }) => ({ person_key, name, role, org, is_external })),
+      earlier_facts: earlierFacts.map(({ fact_key, label, text }) => ({ fact_key, label, text })),
     },
     INGEST_SCHEMA,
     "medium",
@@ -110,9 +122,7 @@ serve(async (req) => {
   const { error: deleteError } = await db.from("facts").delete().eq("source_meeting_id", meeting.id);
   if (deleteError) throw deleteError;
 
-  const { data: otherFacts, error: keysError } = await db.from("facts").select("fact_key");
-  if (keysError) throw keysError;
-  const usedKeys = new Set(otherFacts.map((f) => f.fact_key));
+  const usedKeys = new Set(earlierFacts.map((f) => f.fact_key));
 
   const heldAt = new Date(meeting.held_at).getTime();
   const rows = result.facts.map((fact) => {
@@ -121,6 +131,8 @@ serve(async (req) => {
     usedKeys.add(key);
     return {
       fact_key: key,
+      label: fact.label,
+      supersedes_fact_id: fact.supersedes_fact_key ? earlierIdByKey.get(fact.supersedes_fact_key) ?? null : null,
       text: fact.text,
       source_meeting_id: meeting.id,
       speaker: fact.speaker_name ?? fact.speaker_label,
@@ -155,6 +167,8 @@ serve(async (req) => {
     facts: inserted.map((row, i) => ({
       id: row.id,
       fact_key: row.fact_key,
+      label: rows[i].label,
+      supersedes_fact_id: rows[i].supersedes_fact_id,
       text: result.facts[i].text,
       speaker: rows[i].speaker,
       quote: result.facts[i].quote,

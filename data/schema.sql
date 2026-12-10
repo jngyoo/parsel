@@ -61,6 +61,11 @@ CREATE TABLE IF NOT EXISTS public.facts (
   created_at          timestamptz NOT NULL DEFAULT now()
 );
 
+-- label: a short display name for the fact. supersedes_fact_id: the earlier fact this one replaces
+-- (e.g. a new go-live date); the earlier row is kept as history.
+ALTER TABLE public.facts ADD COLUMN IF NOT EXISTS label text;
+ALTER TABLE public.facts ADD COLUMN IF NOT EXISTS supersedes_fact_id uuid REFERENCES public.facts(id) ON DELETE SET NULL;
+
 CREATE INDEX IF NOT EXISTS facts_owner_id_idx
   ON public.facts (owner_id);
 
