@@ -141,7 +141,8 @@ export default function MyWorkspace() {
   const newestFirst = [...state.meetings].reverse();
   const latest: Meeting | undefined = newestFirst[0];
   const statusOf = (m: Meeting): MeetingStatus => (m.id === syncingId ? "syncing" : m.sync_status);
-  const pending = pendingSuggestions(state.facts, state.suggestions);
+  // Confirm suggestions applies only to the facts shown on the latest meeting card.
+  const pending = pendingSuggestions(state.facts.filter((f) => f.source_meeting_id === latest?.id), state.suggestions);
   const factContext = { facts: state.facts, meetings: state.meetings, recipients: state.recipients, suggestions: state.suggestions, busy, onDecide: decide };
 
   const connect = (
