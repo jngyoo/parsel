@@ -5,3 +5,4 @@ dist/
 .vercel/
 prompts/__pycache__/
 .vercel
+.claude/

@@ -10,13 +10,16 @@ const POLICY_EXCERPT = `CREATE POLICY facts_recipient_scope_restrictive ON publi
         AND fa.recipient_id = NULLIF(current_setting('app.recipient', true), '')::uuid
         AND fa.status = 'cleared')));`;
 
+export function firstName(name: string | undefined) {
+  return name?.split(" ")[0] ?? "recipient";
+}
+
 function formatTime(iso: string) {
   return new Date(iso).toLocaleString("en-US", {
     month: "short",
     day: "numeric",
-    hour: "2-digit",
+    hour: "numeric",
     minute: "2-digit",
-    second: "2-digit",
     timeZone: "Asia/Seoul",
   });
 }
@@ -28,30 +31,32 @@ export function CheckCard(props: {
   onDecide: (factId: string, status: ShareStatus) => void;
 }) {
   const { result, recipient } = props;
+  const first = firstName(recipient.name);
   const headline = {
-    block: `Blocked: this would tell ${recipient.name} something they are not cleared to know.`,
-    hold: `Hold: confirm whether ${recipient.name} may know this before sending.`,
-    pass: `Clear to send to ${recipient.name}.`,
+    block: `Blocked for ${first}. This reveals something they aren't allowed to know.`,
+    hold: `Needs review: decide if ${first} may know this before sending.`,
+    pass: `Clear for ${first}. Nothing here they can't know.`,
   }[result.verdict];
 
   return (
-    <div className={`verdict ${result.verdict}`} aria-live="polite">
+    <div className={`verdict ${result.verdict}`}>
       <p className="verdict-title">{headline}</p>
       {result.verdict === "pass" && (
         <p className="muted">
-          Checked against {result.checked_fact_count} facts {recipient.name} is not cleared for. None are revealed.
+          Checked against the {result.checked_fact_count} {result.checked_fact_count === 1 ? "fact" : "facts"} {first}{" "}
+          can't know. None revealed.
         </p>
       )}
       {result.findings.map((finding) => (
         <div key={finding.fact_id} className="finding">
           <div className="pair">
             <div>
-              <span className="pair-label">Your text</span>
+              <span className="pair-label">Your sentence</span>
               <q>{finding.matched_text ?? "(see message)"}</q>
             </div>
             <div>
               <span className="pair-label">
-                {finding.speaker}, {formatTime(finding.spoken_at)} · {finding.meeting_title}
+                Originally said by {finding.speaker} · {formatTime(finding.spoken_at)} · {finding.meeting_title}
               </span>
               <q>{finding.quote}</q>
             </div>
@@ -61,13 +66,13 @@ export function CheckCard(props: {
             {finding.company_restriction
               ? "Company rule (legal hold). No one can clear this."
               : finding.status === "restricted"
-              ? `Marked restricted for ${recipient.name}.`
-              : `Sharing with ${recipient.name} is not decided yet.`}
+              ? `${first} isn't allowed to know this.`
+              : `Whether ${first} may know this is not decided yet.`}
           </p>
           {finding.status === "unset" && !finding.company_restriction && (
             <div className="actions">
               <button disabled={props.busy} onClick={() => props.onDecide(finding.fact_id, "cleared")}>
-                Allow for {recipient.name.split(" ")[0]}
+                Allow for {first}
               </button>
               <button disabled={props.busy} onClick={() => props.onDecide(finding.fact_id, "restricted")}>
                 Keep restricted
@@ -84,12 +89,11 @@ export function DraftInputPanel({ draft, recipientName }: { draft: DraftResult; 
   return (
     <details className="ai-input" open>
       <summary>
-        AI received {draft.input_facts.length} of {draft.total_fact_count} facts for {recipientName}, filtered by Postgres
-        RLS
+        The AI only saw the {draft.input_facts.length} of {draft.total_fact_count} facts {firstName(recipientName)} can
+        know
       </summary>
       <p className="muted">
-        This is the exact input recorded for this generation (draft log {draft.log_id.slice(0, 8)}). The transcript and
-        facts not cleared for {recipientName} were never sent to the model.
+        This is the exact fact list sent with this draft. No other facts and no transcript reached the AI.
       </p>
       <ul>
         {draft.input_facts.map((fact) => (
@@ -97,14 +101,14 @@ export function DraftInputPanel({ draft, recipientName }: { draft: DraftResult; 
         ))}
       </ul>
       <details>
-        <summary>The policy that does the filtering</summary>
+        <summary>How the database enforces this</summary>
         <pre>{POLICY_EXCERPT}</pre>
       </details>
     </details>
   );
 }
 
-const STATUS_LABEL: Record<ShareStatus, string> = { cleared: "can know", restricted: "restricted", unset: "needs you" };
+const STATUS_LABEL: Record<ShareStatus, string> = { cleared: "can know", restricted: "can't know", unset: "not decided" };
 
 export function FactList(props: {
   facts: Fact[];
@@ -123,21 +127,23 @@ export function FactList(props: {
     <>
       {pending.length > 0 && (
         <div className="banner muted">
-          {pending.length} AI suggestions are waiting for your confirmation.{" "}
+          {pending.length} AI {pending.length === 1 ? "suggestion" : "suggestions"} to review{" "}
           <button
             disabled={props.busy}
             onClick={async () => {
               for (const { fact, s } of pending) await props.onDecide(fact.id, s.recipient_id, s.status);
             }}
           >
-            Confirm all suggestions
+            Accept all {pending.length}
           </button>
         </div>
       )}
       <ul className="facts">
         {props.facts.map((fact) => (
           <li key={fact.id} className="fact">
-            <p className="fact-text">{fact.text}</p>
+            <p className="fact-text">
+              {fact.text} <span className="source-tag">{fact.id in props.suggestions ? "AI" : "Sample"}</span>
+            </p>
             <p className="muted small">
               {fact.speaker} · {formatTime(fact.spoken_at)} · {fact.meeting_title}
             </p>
@@ -149,15 +155,15 @@ export function FactList(props: {
                 return (
                   <div key={r.id} className={`badge ${fact.company_restriction ? "company" : status}`}>
                     <span>
-                      {r.name.split(" ")[0]}: {label}
+                      {firstName(r.name)}: {label}
                     </span>
                     {status === "unset" && !fact.company_restriction && (
                       <span className="badge-actions">
                         {suggestion && suggestion.status !== "unset" && (
-                          <em title={suggestion.reason}>AI suggests {suggestion.status}</em>
+                          <em title={suggestion.reason}>AI suggests: {STATUS_LABEL[suggestion.status]}</em>
                         )}
-                        <button disabled={props.busy} onClick={() => props.onDecide(fact.id, r.id, "cleared")}>Allow</button>
-                        <button disabled={props.busy} onClick={() => props.onDecide(fact.id, r.id, "restricted")}>Restrict</button>
+                        <button disabled={props.busy} onClick={() => props.onDecide(fact.id, r.id, "cleared")}>Can know</button>
+                        <button disabled={props.busy} onClick={() => props.onDecide(fact.id, r.id, "restricted")}>Can't know</button>
                       </span>
                     )}
                   </div>
