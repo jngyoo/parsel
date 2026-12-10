@@ -303,7 +303,8 @@ BEGIN
         SELECT 1 FROM jsonb_array_elements(COALESCE(p_facts, '[]'::jsonb)) e
         WHERE public.normalize_quote(e->>'quote') = public.normalize_quote(f.quote)
       )
-    ORDER BY f.fact_key
+    -- Several facts at one time (e.g. untimed ones at meeting start): prefer the same AI key as a tie-breaker.
+    ORDER BY f.fact_key = v_item->>'fact_key' DESC, f.fact_key
     LIMIT 1;
     v_found := FOUND;
 
