@@ -69,7 +69,9 @@ Permission boundaries:
 | `supabase/functions/_shared/prompts/*.md` | System prompts (source). `scripts/build-prompts.mjs` embeds them into `prompts.generated.ts` because Edge Functions cannot read bundled Markdown |
 | `data/schema.sql`, `data/seed_demo.sql` | Tables and the demo seed function |
 | `supabase/rls.sql`, `supabase/functions.sql` | Policies, triggers, `cleared_facts_for`, `restricted_facts_for` |
-| `supabase/rls_test.sql` | 12-check RLS suite |
+| `supabase/import.sql` | My workspace: meeting source and sync status, import keys, `import_meeting`, `delete_my_data` |
+| `supabase/rls_test.sql` | 16-check RLS and import suite |
+| `scripts/import-meeting.mjs` | Imports one meeting JSON into My workspace (Node 24, no dependencies) |
 | `supabase/sync_test.sql` | Supersession and `apply_sync` suite (deterministic, no model) |
 | `supabase/tests/` | Edge Function end-to-end tests against a local stack with a mock model (see its README) |
 | `answer_key.md` | Expected outputs for the demo scenario |
@@ -84,7 +86,7 @@ npm run dev
 
 Backend setup on a new Supabase project:
 
-1. Run in the SQL editor, in order: `data/schema.sql`, `data/seed_demo.sql`, `supabase/rls.sql`, `supabase/functions.sql`. The files are re-runnable on an existing project and keep existing data.
+1. Run in the SQL editor, in order: `data/schema.sql`, `data/seed_demo.sql`, `supabase/rls.sql`, `supabase/functions.sql`, `supabase/import.sql`. The files are re-runnable on an existing project and keep existing data.
 2. Enable anonymous sign-ins (Authentication → Sign In / Providers).
 3. Add the Edge Function secret `ANTHROPIC_API_KEY`.
 4. After editing a prompt, run `node scripts/build-prompts.mjs`, then deploy `check`, `draft` and `sync`.
