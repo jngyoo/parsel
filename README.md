@@ -42,7 +42,7 @@ Browser (Vite + React, Vercel)
        └─ Edge Functions (called with the user's JWT; no service-role key)
             ├─ check  → restricted_facts_for(recipient) → Claude → verdict
             ├─ draft  → cleared_facts_for(recipient)    → Claude → draft + draft_logs row
-            └─ sync   → transcript + earlier facts       → Claude → facts with label and supersedes link (sharing 'unset')
+            └─ sync   → transcript + earlier facts       → Claude → apply_sync (one transaction; new facts start 'unset')
 ```
 
 Permission boundaries:
@@ -51,9 +51,11 @@ Permission boundaries:
 |---|---|
 | Users only see their own rows | RLS `owner_id = auth.uid()` on every table |
 | Draft input limited to facts cleared for the recipient | `cleared_facts_for` sets `app.recipient` for one query; a RESTRICTIVE RLS policy on `facts` does the filtering; the setting is restored before the function returns |
+| Superseded facts are never drafted | The same RESTRICTIVE policy hides a fact once a newer fact supersedes it, whatever the replacement's status; the replacement is drafted only if cleared. A trigger rejects self, cross-owner, later-target and cyclic links |
 | Transcripts unreadable while a recipient scope is set | RESTRICTIVE policy on `meetings` |
 | Company/legal restrictions cannot be cleared by users | Triggers on `facts` and `fact_audience` |
-| AI suggestions are not permissions | `sync` stores every non-company row as `unset`; only a user click writes `cleared`/`restricted` |
+| AI suggestions are not permissions | New rows start `unset/ai_suggested`; the AI proposal is stored in `fact_audience.suggested_status`; only a user click writes `cleared`/`restricted` |
+| Re-sync keeps decisions | `apply_sync` matches facts by source quote: unchanged facts keep their row and decisions; a changed utterance at the same timestamp becomes a new fact that supersedes the old one and needs fresh review. A meeting row lock serializes concurrent Syncs; an already-applied transcript returns `status: "already_synced"` |
 | Whether a sentence reveals a restricted fact | The `check` AI call. The verdict is recomputed server-side from DB statuses, not taken from the model |
 
 `app.recipient` only scopes the query inside `cleared_facts_for`. It does not isolate the rest of the app or other AI calls; each edge function reads only what it needs explicitly.
@@ -68,6 +70,8 @@ Permission boundaries:
 | `data/schema.sql`, `data/seed_demo.sql` | Tables and the demo seed function |
 | `supabase/rls.sql`, `supabase/functions.sql` | Policies, triggers, `cleared_facts_for`, `restricted_facts_for` |
 | `supabase/rls_test.sql` | 12-check RLS suite |
+| `supabase/sync_test.sql` | Supersession and `apply_sync` suite (deterministic, no model) |
+| `supabase/tests/` | Edge Function end-to-end tests against a local stack with a mock model (see its README) |
 | `answer_key.md` | Expected outputs for the demo scenario |
 
 ## Run locally
@@ -80,7 +84,7 @@ npm run dev
 
 Backend setup on a new Supabase project:
 
-1. Run in the SQL editor, in order: `data/schema.sql`, `data/seed_demo.sql`, `supabase/rls.sql`, `supabase/functions.sql`.
+1. Run in the SQL editor, in order: `data/schema.sql`, `data/seed_demo.sql`, `supabase/rls.sql`, `supabase/functions.sql`. The files are re-runnable on an existing project and keep existing data.
 2. Enable anonymous sign-ins (Authentication → Sign In / Providers).
 3. Add the Edge Function secret `ANTHROPIC_API_KEY`.
 4. After editing a prompt, run `node scripts/build-prompts.mjs`, then deploy `check`, `draft` and `sync`.
@@ -103,12 +107,14 @@ What was run on 2026-12-10 against the hosted project:
 | `sync` with earlier facts (2026-12-10, live) | "Go-live Jan 22" linked as replacing "Go-live Jan 15"; no other supersede links |
 | `draft` after sync and confirmation (live) | Rachel: 7 facts sent, `preference_fact_ids` = her bullets/dates preference, no discount. Daniel: 10 facts sent, discount authority included |
 
+Since this table was recorded, superseded facts are excluded from drafting: Rachel now receives 6 facts and Daniel 9 (Jan 15 is no longer sent once Jan 22 replaces it).
+
 Not yet verified: the reworded and 25%-variant cases in `answer_key.md` §8–9, repeated runs beyond those listed, and behaviour under many concurrent visitors. `prompts/test_prompts.py` is the offline/API test runner for the prompts; its stored results predate this deployment.
 
 ## Known limitations
 
 - The check is an AI judgement. It can miss or over-flag paraphrases; repeated-run stability is only verified for the cases above.
-- AI suggestions from Sync, and whether today's facts came from AI or the prepared seed, are kept in the browser (localStorage), not in the database.
+- The UI reads Sync suggestions, and whether today's facts came from AI or the prepared seed, from the browser (localStorage). Suggestions are also stored in `fact_audience.suggested_status`, which the UI does not read yet.
 - The supersede link and chip labels come from the AI on a live Sync; a wrong or missing link shows as two separate chips.
 - Anonymous sign-ins are rate-limited per IP by Supabase; a crowded venue network may hit the limit.
 - Demo data is fictional. No email is sent.
