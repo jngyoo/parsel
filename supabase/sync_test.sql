@@ -169,6 +169,43 @@ BEGIN
     'expected', 'stale sha rejected; versioned=1; new fact unset/ai_suggested for VP and Rachel; neither version drafted for VP; 20% row kept',
     'actual', v_err || '; ' || v_res::text || '; new=' || v_status || '; vp drafted=' || v_cnt);
 
+  -- #11 The 25% utterance is deleted from the transcript: both versions go; the hidden 20% row is not revived.
+  UPDATE public.meetings
+  SET raw_transcript = replace(raw_transcript,
+        'finance signed off on going up to twenty-five percent off list to close this in Q4, which gets us down to one thirty-five K, though I''d open closer to ten percent.',
+        'we will talk pricing tomorrow.')
+  WHERE id = v_m10;
+  SELECT encode(sha256(convert_to(raw_transcript, 'UTF8')), 'hex') INTO v_sha FROM public.meetings WHERE id = v_m10;
+  SELECT jsonb_agg(e) INTO v_extract FROM jsonb_array_elements(v_extract) e WHERE e->>'fact_key' <> 'discount_ceiling';
+  v_res := public.apply_sync(v_m10, v_sha, v_extract);
+  SELECT count(*) INTO v_cnt FROM public.facts WHERE id IN (v_discount, v_new_discount);
+  SELECT count(*) + v_cnt INTO v_cnt FROM public.cleared_facts_for(v_vp) WHERE fact_key LIKE 'discount_ceiling%';
+  IF (v_res->>'removed')::int <> 2 OR v_cnt <> 0 THEN
+    RAISE EXCEPTION '[Test 11 FAILED] res=% remaining+drafted=%', v_res, v_cnt;
+  END IF;
+  v_results := v_results || jsonb_build_object('test_no', 11, 'check_name', 'Discount utterance removed after 20% -> 25%',
+    'expected', 'removed=2; no discount version left or drafted for VP', 'actual', v_res::text || '; remaining+drafted=' || v_cnt);
+
+  -- #12 A new utterance takes the SE fact's old timestamp and is processed first: SE keeps its row and approval.
+  UPDATE public.meetings SET raw_transcript = raw_transcript || E'\n[00:09:00] Speaker 2: A brand new remark.' WHERE id = v_m10;
+  SELECT encode(sha256(convert_to(raw_transcript, 'UTF8')), 'hex') INTO v_sha FROM public.meetings WHERE id = v_m10;
+  SELECT jsonb_build_array(jsonb_build_object(
+      'fact_key', 'brand_new_remark', 'label', 'New remark', 'text', 'A brand new remark.', 'speaker', 'Speaker 2',
+      'spoken_at', f.spoken_at, 'quote', 'A brand new remark.', 'company_restriction', false, 'supersedes_fact_id', NULL,
+      'suggestions', '[]'::jsonb))
+    || (SELECT jsonb_agg(CASE WHEN normalize_quote(e->>'quote') = normalize_quote(f.quote)
+                              THEN e || jsonb_build_object('spoken_at', f.spoken_at + interval '1 minute') ELSE e END)
+        FROM jsonb_array_elements(v_extract) e)
+    INTO v_extract FROM public.facts f WHERE f.id = v_se;
+  v_res := public.apply_sync(v_m10, v_sha, v_extract);
+  SELECT status || '/' || decided_by INTO v_by FROM public.fact_audience WHERE fact_id = v_se AND recipient_id = v_rachel;
+  IF (v_res->>'added')::int <> 1 OR (v_res->>'versioned')::int <> 0 OR public.fact_is_superseded(v_se)
+     OR v_by IS DISTINCT FROM 'cleared/user_confirmed' THEN
+    RAISE EXCEPTION '[Test 12 FAILED] res=% se=%', v_res, v_by;
+  END IF;
+  v_results := v_results || jsonb_build_object('test_no', 12, 'check_name', 'Retimed transcript: new utterance at SE fact''s old time',
+    'expected', 'added=1, versioned=0; SE row kept, cleared/user_confirmed', 'actual', v_res::text || '; se=' || v_by);
+
   -- #9 Company restriction survives Sync and cannot be cleared by the user.
   BEGIN
     UPDATE public.fact_audience SET status = 'cleared', decided_by = 'user_confirmed' WHERE fact_id = v_legal AND recipient_id = v_vp;

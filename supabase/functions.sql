@@ -278,6 +278,11 @@ BEGIN
       AND NOT (f.id = ANY (v_touched))
       AND NOT public.fact_is_superseded(f.id)
       AND f.spoken_at = (v_item->>'spoken_at')::timestamptz
+      -- A fact whose quote is still extracted is matched by quote, even if its timestamp moved.
+      AND NOT EXISTS (
+        SELECT 1 FROM jsonb_array_elements(COALESCE(p_facts, '[]'::jsonb)) e
+        WHERE public.normalize_quote(e->>'quote') = public.normalize_quote(f.quote)
+      )
     ORDER BY f.fact_key
     LIMIT 1;
     v_found := FOUND;
@@ -328,17 +333,22 @@ BEGIN
   END LOOP;
 
   -- Drop facts whose utterance is gone from the transcript. Company holds are never dropped.
-  WITH gone AS (
-    DELETE FROM public.facts f
-    WHERE f.owner_id = v_owner
-      AND f.source_meeting_id = p_meeting_id
-      AND NOT (f.id = ANY (v_touched))
-      AND NOT public.fact_is_superseded(f.id)
-      AND f.company_restriction = false
-      AND strpos(public.normalize_quote(v_meeting.raw_transcript), public.normalize_quote(f.quote)) = 0
-    RETURNING 1
-  )
-  SELECT count(*) INTO v_removed FROM gone;
+  -- Repeat so that removing a version also removes the older versions it hid, instead of reviving them.
+  LOOP
+    WITH gone AS (
+      DELETE FROM public.facts f
+      WHERE f.owner_id = v_owner
+        AND f.source_meeting_id = p_meeting_id
+        AND NOT (f.id = ANY (v_touched))
+        AND NOT public.fact_is_superseded(f.id)
+        AND f.company_restriction = false
+        AND strpos(public.normalize_quote(v_meeting.raw_transcript), public.normalize_quote(f.quote)) = 0
+      RETURNING 1
+    )
+    SELECT count(*) INTO v_n FROM gone;
+    EXIT WHEN v_n = 0;
+    v_removed := v_removed + v_n;
+  END LOOP;
 
   UPDATE public.meetings SET synced_transcript_sha256 = p_transcript_sha256 WHERE id = p_meeting_id;
 
