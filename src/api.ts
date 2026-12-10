@@ -140,9 +140,7 @@ function byLatestMeeting(people: Person[], meetings: Meeting[]): Person[] {
 export async function decideShare(factId: string, recipientId: string, status: ShareStatus): Promise<void> {
   const { error } = await supabase
     .from("fact_audience")
-    .update({ status, decided_by: "user_confirmed", updated_at: new Date().toISOString() })
-    .eq("fact_id", factId)
-    .eq("recipient_id", recipientId);
+    .upsert({ fact_id: factId, recipient_id: recipientId, status, decided_by: "user_confirmed", updated_at: new Date().toISOString() });
   if (error) throw new Error(`Could not save the sharing decision: ${error.message}`);
 }
 
