@@ -164,3 +164,189 @@ $$;
 
 REVOKE EXECUTE ON FUNCTION public.restricted_facts_for(uuid) FROM public, anon;
 GRANT EXECUTE ON FUNCTION public.restricted_facts_for(uuid) TO authenticated;
+
+-- Whitespace/case-insensitive form used to compare quotes with each other and the transcript.
+CREATE OR REPLACE FUNCTION public.normalize_quote(p_text text)
+RETURNS text
+LANGUAGE sql
+IMMUTABLE
+AS $$
+  SELECT lower(btrim(regexp_replace(COALESCE(p_text, ''), '\s+', ' ', 'g')));
+$$;
+
+-- ----------------------------------------------------------------------------
+-- apply_sync(p_meeting_id, p_transcript_sha256, p_facts)
+-- Stores one Sync extraction atomically, as the caller (RLS applies).
+-- Fact identity is the source utterance, not AI wording or fact_key:
+--   - same quote as a current fact of this meeting -> same row; decisions are kept
+--   - different quote at the same spoken_at        -> new row superseding it; fresh review
+--   - otherwise                                     -> new row; fresh review
+-- New rows start 'unset/ai_suggested' (or 'restricted/company'); the AI proposal is stored
+-- separately in suggested_status. The meeting row lock serializes concurrent Syncs, and a
+-- repeat for an already-applied transcript returns 'already_synced' without writing.
+-- p_facts: [{fact_key, label, text, speaker, spoken_at, quote, company_restriction,
+--            supersedes_fact_id, suggestions: [{recipient_id, status, reason}]}]
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.apply_sync(p_meeting_id uuid, p_transcript_sha256 text, p_facts jsonb)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public
+AS $$
+DECLARE
+  v_owner     uuid := auth.uid();
+  v_meeting   public.meetings%ROWTYPE;
+  v_item      jsonb;
+  v_quote     text;
+  v_company   boolean;
+  v_match     public.facts%ROWTYPE;
+  v_found     boolean;
+  v_target    uuid;
+  v_new_id    uuid;
+  v_base_key  text;
+  v_key       text;
+  v_n         int;
+  v_touched   uuid[] := '{}';
+  v_kept      int := 0;
+  v_versioned int := 0;
+  v_added     int := 0;
+  v_removed   int := 0;
+BEGIN
+  IF v_owner IS NULL THEN
+    RAISE EXCEPTION 'Authentication required.' USING ERRCODE = '42501';
+  END IF;
+  PERFORM set_config('app.recipient', '', true);
+
+  SELECT * INTO v_meeting
+  FROM public.meetings
+  WHERE id = p_meeting_id AND owner_id = v_owner
+  FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Meeting % does not exist or is not owned by the current user.', p_meeting_id
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF encode(sha256(convert_to(COALESCE(v_meeting.raw_transcript, ''), 'UTF8')), 'hex') <> p_transcript_sha256 THEN
+    RAISE EXCEPTION 'The transcript changed during Sync. Run Sync again.' USING ERRCODE = '40001';
+  END IF;
+  IF v_meeting.synced_transcript_sha256 = p_transcript_sha256 THEN
+    RETURN jsonb_build_object('status', 'already_synced');
+  END IF;
+
+  FOR v_item IN SELECT value FROM jsonb_array_elements(COALESCE(p_facts, '[]'::jsonb)) LOOP
+    v_quote := v_item->>'quote';
+    v_company := COALESCE((v_item->>'company_restriction')::boolean, false);
+
+    SELECT f.* INTO v_match
+    FROM public.facts f
+    WHERE f.owner_id = v_owner
+      AND f.source_meeting_id = p_meeting_id
+      AND NOT (f.id = ANY (v_touched))
+      AND NOT public.fact_is_superseded(f.id)
+      AND public.normalize_quote(f.quote) = public.normalize_quote(v_quote)
+    ORDER BY f.spoken_at, f.fact_key
+    LIMIT 1;
+
+    IF FOUND THEN
+      v_touched := v_touched || v_match.id;
+      v_kept := v_kept + 1;
+
+      -- Refresh the proposal only; status/decided_by stay as the user or company left them.
+      UPDATE public.fact_audience fa
+      SET suggested_status = s.status, suggestion_reason = s.reason
+      FROM jsonb_to_recordset(COALESCE(v_item->'suggestions', '[]'::jsonb))
+        AS s(recipient_id uuid, status text, reason text)
+      WHERE fa.fact_id = v_match.id
+        AND fa.recipient_id = s.recipient_id
+        AND fa.owner_id = v_owner;
+
+      -- A newly detected company prohibition only tightens access.
+      IF v_company AND NOT v_match.company_restriction THEN
+        UPDATE public.fact_audience
+        SET status = 'restricted', decided_by = 'company', updated_at = now()
+        WHERE fact_id = v_match.id AND owner_id = v_owner;
+        UPDATE public.facts SET company_restriction = true WHERE id = v_match.id;
+      END IF;
+      CONTINUE;
+    END IF;
+
+    -- Same moment, different words: the utterance was edited. Version it.
+    SELECT f.* INTO v_match
+    FROM public.facts f
+    WHERE f.owner_id = v_owner
+      AND f.source_meeting_id = p_meeting_id
+      AND NOT (f.id = ANY (v_touched))
+      AND NOT public.fact_is_superseded(f.id)
+      AND f.spoken_at = (v_item->>'spoken_at')::timestamptz
+    ORDER BY f.fact_key
+    LIMIT 1;
+    v_found := FOUND;
+
+    IF v_found THEN
+      v_target := v_match.id;
+      v_base_key := v_match.fact_key;
+      v_versioned := v_versioned + 1;
+    ELSE
+      -- Only an earlier meeting's fact may be superseded by a new fact.
+      SELECT f.id INTO v_target
+      FROM public.facts f
+      WHERE f.id = (v_item->>'supersedes_fact_id')::uuid
+        AND f.owner_id = v_owner
+        AND f.source_meeting_id <> p_meeting_id;
+      v_base_key := COALESCE(NULLIF(v_item->>'fact_key', ''), 'fact');
+      v_added := v_added + 1;
+    END IF;
+
+    v_key := v_base_key;
+    v_n := 1;
+    WHILE EXISTS (SELECT 1 FROM public.facts WHERE owner_id = v_owner AND fact_key = v_key) LOOP
+      v_n := v_n + 1;
+      v_key := v_base_key || '_' || v_n;
+    END LOOP;
+
+    INSERT INTO public.facts (
+      owner_id, fact_key, label, text, source_meeting_id, speaker, spoken_at, quote,
+      company_restriction, heard_by, supersedes_fact_id
+    ) VALUES (
+      v_owner, v_key, v_item->>'label', v_item->>'text', p_meeting_id, v_item->>'speaker',
+      (v_item->>'spoken_at')::timestamptz, v_quote, v_company, v_meeting.attendee_ids, v_target
+    )
+    RETURNING id INTO v_new_id;
+    v_touched := v_touched || v_new_id;
+
+    INSERT INTO public.fact_audience (
+      owner_id, fact_id, recipient_id, status, decided_by, suggested_status, suggestion_reason
+    )
+    SELECT
+      v_owner, v_new_id, p.id,
+      CASE WHEN v_company THEN 'restricted' ELSE 'unset' END,
+      CASE WHEN v_company THEN 'company' ELSE 'ai_suggested' END,
+      s.status, s.reason
+    FROM jsonb_to_recordset(COALESCE(v_item->'suggestions', '[]'::jsonb))
+      AS s(recipient_id uuid, status text, reason text)
+    JOIN public.people p ON p.id = s.recipient_id AND p.owner_id = v_owner;
+  END LOOP;
+
+  -- Drop facts whose utterance is gone from the transcript. Company holds are never dropped.
+  WITH gone AS (
+    DELETE FROM public.facts f
+    WHERE f.owner_id = v_owner
+      AND f.source_meeting_id = p_meeting_id
+      AND NOT (f.id = ANY (v_touched))
+      AND NOT public.fact_is_superseded(f.id)
+      AND f.company_restriction = false
+      AND strpos(public.normalize_quote(v_meeting.raw_transcript), public.normalize_quote(f.quote)) = 0
+    RETURNING 1
+  )
+  SELECT count(*) INTO v_removed FROM gone;
+
+  UPDATE public.meetings SET synced_transcript_sha256 = p_transcript_sha256 WHERE id = p_meeting_id;
+
+  RETURN jsonb_build_object(
+    'status', 'synced', 'kept', v_kept, 'versioned', v_versioned, 'added', v_added, 'removed', v_removed
+  );
+END;
+$$;
+
+REVOKE EXECUTE ON FUNCTION public.apply_sync(uuid, text, jsonb) FROM public, anon;
+GRANT EXECUTE ON FUNCTION public.apply_sync(uuid, text, jsonb) TO authenticated;

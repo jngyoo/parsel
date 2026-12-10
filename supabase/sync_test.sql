@@ -1,0 +1,211 @@
+-- ============================================================================
+-- Parsel supersession & Sync persistence suite (`sync_test.sql`)
+--
+-- How to run: after schema.sql -> seed_demo.sql -> rls.sql -> functions.sql,
+-- run this file in the Supabase SQL Editor (or psql as a superuser).
+-- Checks run as `authenticated` with real RLS. apply_sync receives a hand-built
+-- extraction, so these checks are deterministic and do not call the model.
+-- Any mismatch raises; synthetic users are cleaned up; a PASS table is returned.
+-- ============================================================================
+
+CREATE TEMP TABLE IF NOT EXISTS _parsel_sync_test_results (
+  test_no int PRIMARY KEY, check_name text NOT NULL, expected text NOT NULL, actual text NOT NULL, result text NOT NULL
+);
+TRUNCATE TABLE _parsel_sync_test_results;
+
+DO $$
+DECLARE
+  v_user1 uuid := '33333333-3333-4333-8333-333333333333';
+  v_user2 uuid := '44444444-4444-4444-8444-444444444444';
+  v_rachel uuid; v_vp uuid; v_m10 uuid; v_user2_m10 uuid;
+  v_jan15 uuid; v_jan22 uuid; v_discount uuid; v_legal uuid; v_se uuid;
+  v_keys text[]; v_status text; v_by text; v_sugg text; v_cnt int; v_ids_before uuid[]; v_ids_after uuid[];
+  v_extract jsonb; v_res jsonb; v_sha text; v_new_discount uuid; v_err text;
+  v_results jsonb := '[]'::jsonb; v_row jsonb;
+BEGIN
+  EXECUTE 'SET LOCAL ROLE authenticated';
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_user2, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_user2::text, true);
+  PERFORM public.seed_demo(true);
+  SELECT id INTO v_user2_m10 FROM public.meetings WHERE meeting_key = 'meeting_2026_12_10_internal';
+
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_user1, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_user1::text, true);
+  PERFORM public.seed_demo(true);
+  SELECT id INTO v_rachel FROM public.people WHERE person_key = 'rachel';
+  SELECT id INTO v_vp FROM public.people WHERE person_key = 'vp';
+  SELECT id INTO v_m10 FROM public.meetings WHERE meeting_key = 'meeting_2026_12_10_internal';
+  SELECT id INTO v_jan15 FROM public.facts WHERE fact_key = 'original_go_live_jan_15';
+  SELECT id INTO v_jan22 FROM public.facts WHERE fact_key = 'schedule_slip_one_week';
+  SELECT id INTO v_discount FROM public.facts WHERE fact_key = 'discount_ceiling';
+  SELECT id INTO v_legal FROM public.facts WHERE fact_key = 'legal_hold_license_dispute';
+  SELECT id INTO v_se FROM public.facts WHERE fact_key = 'dedicated_se_support_option';
+
+  -- #1 Replacement unset: neither date is drafted; the replacement is flagged for approval.
+  UPDATE public.fact_audience SET status = 'unset', decided_by = 'ai_suggested' WHERE fact_id = v_jan22 AND recipient_id = v_rachel;
+  SELECT array_agg(fact_key ORDER BY fact_key) INTO v_keys FROM public.cleared_facts_for(v_rachel)
+   WHERE fact_key IN ('original_go_live_jan_15', 'schedule_slip_one_week');
+  SELECT status INTO v_status FROM public.restricted_facts_for(v_rachel) WHERE id = v_jan22;
+  IF v_keys IS NOT NULL OR v_status IS DISTINCT FROM 'unset' THEN
+    RAISE EXCEPTION '[Test 1 FAILED] drafted=%, jan22 guard status=%', v_keys, v_status;
+  END IF;
+  v_results := v_results || jsonb_build_object('test_no', 1, 'check_name', 'Jan 22 supersedes Jan 15, Jan 22 unset for Rachel',
+    'expected', 'no date drafted; Jan 22 guarded as unset', 'actual', 'drafted=' || COALESCE(v_keys::text, '{}') || ', guard=' || v_status);
+
+  -- #2 Replacement cleared: Jan 22 drafted (Rachel never heard it), Jan 15 still excluded.
+  UPDATE public.fact_audience SET status = 'cleared', decided_by = 'user_confirmed' WHERE fact_id = v_jan22 AND recipient_id = v_rachel;
+  SELECT array_agg(fact_key ORDER BY fact_key) INTO v_keys FROM public.cleared_facts_for(v_rachel)
+   WHERE fact_key IN ('original_go_live_jan_15', 'schedule_slip_one_week');
+  IF v_keys IS DISTINCT FROM ARRAY['schedule_slip_one_week'] OR (SELECT v_rachel = ANY (heard_by) FROM public.facts WHERE id = v_jan22) THEN
+    RAISE EXCEPTION '[Test 2 FAILED] drafted=%', v_keys;
+  END IF;
+  v_results := v_results || jsonb_build_object('test_no', 2, 'check_name', 'Jan 22 cleared for Rachel (not in heard_by)',
+    'expected', '{schedule_slip_one_week}', 'actual', v_keys::text);
+
+  -- #3 Replacement restricted: neither date drafted.
+  UPDATE public.fact_audience SET status = 'restricted', decided_by = 'user_confirmed' WHERE fact_id = v_jan22 AND recipient_id = v_rachel;
+  SELECT array_agg(fact_key) INTO v_keys FROM public.cleared_facts_for(v_rachel)
+   WHERE fact_key IN ('original_go_live_jan_15', 'schedule_slip_one_week');
+  IF v_keys IS NOT NULL THEN RAISE EXCEPTION '[Test 3 FAILED] drafted=%', v_keys; END IF;
+  v_results := v_results || jsonb_build_object('test_no', 3, 'check_name', 'Jan 22 restricted for Rachel',
+    'expected', 'no date drafted', 'actual', 'drafted={}');
+  UPDATE public.fact_audience SET status = 'cleared', decided_by = 'user_confirmed' WHERE fact_id = v_jan22 AND recipient_id = v_rachel;
+
+  -- #4 Invalid supersession links are rejected.
+  v_cnt := 0;
+  BEGIN UPDATE public.facts SET supersedes_fact_id = id WHERE id = v_jan15;
+  EXCEPTION WHEN check_violation THEN v_cnt := v_cnt + 1; END;
+  BEGIN UPDATE public.facts SET supersedes_fact_id = v_jan22 WHERE id = v_jan15;  -- later target / cycle
+  EXCEPTION WHEN check_violation THEN v_cnt := v_cnt + 1; END;
+  BEGIN
+    UPDATE public.facts SET spoken_at = (SELECT spoken_at FROM public.facts WHERE id = v_discount) WHERE id = v_se;
+    UPDATE public.facts SET supersedes_fact_id = v_discount WHERE id = v_se;   -- same time: valid
+    UPDATE public.facts SET supersedes_fact_id = v_se WHERE id = v_discount;   -- closes a cycle
+  EXCEPTION WHEN check_violation THEN
+    IF SQLERRM LIKE '%cycle%' THEN v_cnt := v_cnt + 1; END IF;
+  END;
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_user2, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_user2::text, true);
+  BEGIN UPDATE public.facts SET supersedes_fact_id = v_jan15 WHERE fact_key = 'schedule_slip_one_week';  -- other owner's fact
+  EXCEPTION WHEN check_violation THEN v_cnt := v_cnt + 1; END;
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_user1, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_user1::text, true);
+  IF v_cnt <> 4 OR (SELECT supersedes_fact_id FROM public.facts WHERE id = v_discount) IS NOT NULL THEN
+    RAISE EXCEPTION '[Test 4 FAILED] rejected % of 4 invalid links', v_cnt;
+  END IF;
+  v_results := v_results || jsonb_build_object('test_no', 4, 'check_name', 'Self, later-target, cyclic and cross-owner links',
+    'expected', '4 of 4 rejected', 'actual', v_cnt || ' of 4 rejected');
+
+  -- Build an extraction of today's meeting with new wording/keys but the same source quotes.
+  UPDATE public.fact_audience SET status = 'cleared', decided_by = 'user_confirmed' WHERE fact_id = v_se AND recipient_id = v_rachel;
+  SELECT array_agg(id ORDER BY id) INTO v_ids_before FROM public.facts;
+  SELECT jsonb_agg(jsonb_build_object(
+      'fact_key', f.fact_key || '_reworded', 'label', f.label, 'text', 'Reworded: ' || f.text, 'speaker', f.speaker,
+      'spoken_at', f.spoken_at, 'quote', '  ' || upper(f.quote) || ' ', 'company_restriction', false, 'supersedes_fact_id', NULL,
+      'suggestions', jsonb_build_array(
+        jsonb_build_object('recipient_id', v_rachel, 'status', 'cleared', 'reason', 'AI thinks so'),
+        jsonb_build_object('recipient_id', v_vp, 'status', 'cleared', 'reason', 'AI thinks so'))))
+    INTO v_extract
+  FROM public.facts f WHERE f.source_meeting_id = v_m10;
+  SELECT encode(sha256(convert_to(raw_transcript, 'UTF8')), 'hex') INTO v_sha FROM public.meetings WHERE id = v_m10;
+
+  -- #5 Unchanged meeting synced again: same rows, decisions kept, AI proposals stored separately.
+  v_res := public.apply_sync(v_m10, v_sha, v_extract);
+  SELECT array_agg(id ORDER BY id) INTO v_ids_after FROM public.facts;
+  SELECT status || '/' || decided_by || '/' || suggested_status INTO v_sugg FROM public.fact_audience WHERE fact_id = v_discount AND recipient_id = v_rachel;
+  SELECT status || '/' || decided_by INTO v_status FROM public.fact_audience WHERE fact_id = v_legal AND recipient_id = v_rachel;
+  SELECT status || '/' || decided_by INTO v_by FROM public.fact_audience WHERE fact_id = v_se AND recipient_id = v_rachel;
+  IF v_res->>'status' <> 'synced' OR (v_res->>'kept')::int <> 5 OR (v_res->>'added')::int + (v_res->>'versioned')::int + (v_res->>'removed')::int <> 0
+     OR v_ids_after IS DISTINCT FROM v_ids_before
+     OR v_sugg <> 'restricted/user_confirmed/cleared' OR v_status <> 'restricted/company' OR v_by <> 'cleared/user_confirmed' THEN
+    RAISE EXCEPTION '[Test 5 FAILED] res=% discount=% legal=% se=%', v_res, v_sugg, v_status, v_by;
+  END IF;
+  v_results := v_results || jsonb_build_object('test_no', 5, 'check_name', 'Re-sync unchanged transcript (reworded extraction)',
+    'expected', 'same 11 ids; discount restricted/user_confirmed; legal restricted/company; SE cleared/user_confirmed',
+    'actual', v_res::text || '; discount=' || v_sugg || '; legal=' || v_status || '; se=' || v_by);
+
+  -- #6 Repeat for the same transcript is a no-op.
+  v_res := public.apply_sync(v_m10, v_sha, v_extract);
+  SELECT count(*) INTO v_cnt FROM public.facts;
+  IF v_res->>'status' <> 'already_synced' OR v_cnt <> 11 THEN RAISE EXCEPTION '[Test 6 FAILED] res=% facts=%', v_res, v_cnt; END IF;
+  v_results := v_results || jsonb_build_object('test_no', 6, 'check_name', 'Repeat apply_sync, same transcript',
+    'expected', 'already_synced, 11 facts', 'actual', (v_res->>'status') || ', ' || v_cnt || ' facts');
+
+  -- #7 Customer -> VP -> customer guard windows for the discount fact.
+  SELECT string_agg(COALESCE((SELECT status FROM public.restricted_facts_for(r) WHERE id = v_discount), 'not guarded'), ' -> ' ORDER BY o)
+    INTO v_err
+  FROM unnest(ARRAY[v_rachel, v_vp, v_rachel]) WITH ORDINALITY AS t(r, o);
+  IF v_err <> 'restricted -> not guarded -> restricted' THEN RAISE EXCEPTION '[Test 7 FAILED] %', v_err; END IF;
+  v_results := v_results || jsonb_build_object('test_no', 7, 'check_name', 'Discount guard: Rachel -> VP -> Rachel',
+    'expected', 'restricted -> not guarded -> restricted', 'actual', v_err);
+
+  -- #8 Discount 20% -> 25%: new version needs fresh review; old one kept but never drafted.
+  UPDATE public.meetings
+  SET raw_transcript = replace(raw_transcript, 'twenty percent off list to close this in Q4, which gets us down to one forty-four K',
+                                               'twenty-five percent off list to close this in Q4, which gets us down to one thirty-five K')
+  WHERE id = v_m10;
+  BEGIN
+    PERFORM public.apply_sync(v_m10, v_sha, v_extract);
+    v_err := 'no error';
+  EXCEPTION WHEN serialization_failure THEN v_err := 'stale transcript rejected';
+  END;
+  SELECT encode(sha256(convert_to(raw_transcript, 'UTF8')), 'hex') INTO v_sha FROM public.meetings WHERE id = v_m10;
+  SELECT jsonb_agg(CASE WHEN e->>'fact_key' = 'discount_ceiling_reworded'
+           THEN e || jsonb_build_object('fact_key', 'discount_ceiling', 'text', 'Finance approved up to 25% off list ($135K).',
+                    'quote', 'If procurement pushes back tomorrow, finance signed off on going up to twenty-five percent off list to close this in Q4, which gets us down to one thirty-five K, though I''d open closer to ten percent.')
+           ELSE e END)
+    INTO v_extract FROM jsonb_array_elements(v_extract) e;
+  v_res := public.apply_sync(v_m10, v_sha, v_extract);
+  SELECT id INTO v_new_discount FROM public.facts WHERE supersedes_fact_id = v_discount;
+  SELECT string_agg(status || '/' || decided_by, ',' ORDER BY recipient_id = v_rachel) INTO v_status FROM public.fact_audience WHERE fact_id = v_new_discount;
+  SELECT count(*) INTO v_cnt FROM public.cleared_facts_for(v_vp) WHERE id IN (v_discount, v_new_discount);
+  IF v_err <> 'stale transcript rejected' OR (v_res->>'versioned')::int <> 1 OR (v_res->>'kept')::int <> 4 OR v_new_discount IS NULL
+     OR v_status <> 'unset/ai_suggested,unset/ai_suggested' OR v_cnt <> 0
+     OR NOT EXISTS (SELECT 1 FROM public.facts WHERE id = v_discount)
+     OR (SELECT status FROM public.restricted_facts_for(v_rachel) WHERE id = v_new_discount) IS DISTINCT FROM 'unset' THEN
+    RAISE EXCEPTION '[Test 8 FAILED] err=% res=% new audience=% vp drafted=%', v_err, v_res, v_status, v_cnt;
+  END IF;
+  v_results := v_results || jsonb_build_object('test_no', 8, 'check_name', 'Discount 20% -> 25% re-sync',
+    'expected', 'stale sha rejected; versioned=1; new fact unset/ai_suggested for VP and Rachel; neither version drafted for VP; 20% row kept',
+    'actual', v_err || '; ' || v_res::text || '; new=' || v_status || '; vp drafted=' || v_cnt);
+
+  -- #9 Company restriction survives Sync and cannot be cleared by the user.
+  BEGIN
+    UPDATE public.fact_audience SET status = 'cleared', decided_by = 'user_confirmed' WHERE fact_id = v_legal AND recipient_id = v_vp;
+    v_err := 'cleared';
+  EXCEPTION WHEN insufficient_privilege THEN v_err := 'rejected';
+  END;
+  IF v_err <> 'rejected' OR NOT (SELECT company_restriction FROM public.facts WHERE id = v_legal) THEN
+    RAISE EXCEPTION '[Test 9 FAILED] %', v_err;
+  END IF;
+  v_results := v_results || jsonb_build_object('test_no', 9, 'check_name', 'Clear legal hold after Sync',
+    'expected', 'rejected', 'actual', v_err);
+
+  -- #10 Another user cannot Sync into, or read, this user's meeting.
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_user2, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', v_user2::text, true);
+  BEGIN
+    PERFORM public.apply_sync(v_m10, v_sha, v_extract);
+    v_err := 'accepted';
+  EXCEPTION WHEN insufficient_privilege THEN v_err := 'rejected';
+  END;
+  SELECT count(*) INTO v_cnt FROM public.facts WHERE source_meeting_id = v_m10;
+  IF v_err <> 'rejected' OR v_cnt <> 0 THEN RAISE EXCEPTION '[Test 10 FAILED] % visible=%', v_err, v_cnt; END IF;
+  v_results := v_results || jsonb_build_object('test_no', 10, 'check_name', 'User 2 apply_sync on User 1 meeting',
+    'expected', 'rejected, 0 rows visible', 'actual', v_err || ', ' || v_cnt || ' rows visible');
+
+  EXECUTE 'RESET ROLE';
+  DELETE FROM public.draft_logs    WHERE owner_id IN (v_user1, v_user2);
+  DELETE FROM public.fact_audience WHERE owner_id IN (v_user1, v_user2);
+  DELETE FROM public.facts         WHERE owner_id IN (v_user1, v_user2);
+  DELETE FROM public.meetings      WHERE owner_id IN (v_user1, v_user2);
+  DELETE FROM public.people        WHERE owner_id IN (v_user1, v_user2);
+
+  FOR v_row IN SELECT * FROM jsonb_array_elements(v_results) LOOP
+    INSERT INTO _parsel_sync_test_results
+    VALUES ((v_row->>'test_no')::int, v_row->>'check_name', v_row->>'expected', v_row->>'actual', 'PASS');
+  END LOOP;
+END;
+$$;
+
+SELECT test_no, check_name, expected, actual, result FROM _parsel_sync_test_results ORDER BY test_no;

@@ -4,7 +4,8 @@
 -- Philosophy: "While drafting an email, see the database through the recipient's eyes."
 --   - Base PERMISSIVE policies enforce sender ownership (owner_id = auth.uid()).
 --   - RESTRICTIVE policies narrow visibility when session GUC `app.recipient` is set:
---       1) `facts`: only rows cleared for `app.recipient` AND `company_restriction = false`.
+--       1) `facts`: only rows cleared for `app.recipient`, `company_restriction = false`,
+--          and not superseded by a newer fact (whatever the replacement's status).
 --       2) `meetings`: 0 rows (structurally blocks reading `raw_transcript` during drafting).
 --   - `anon` has zero access to any table.
 --   - Triggers protect company-restricted rows from being modified or cleared by users,
@@ -163,8 +164,30 @@ CREATE POLICY draft_logs_owner_delete ON public.draft_logs
 --    Applied in ADDITION (AND) to sender ownership whenever `app.recipient` is set.
 -- ----------------------------------------------------------------------------
 
--- 4a. facts: When `app.recipient` is set, only facts cleared for that recipient
---     AND not under company_restriction are visible.
+-- 4a. facts: When `app.recipient` is set, only facts cleared for that recipient,
+--     not under company_restriction, and not superseded are visible. A superseded fact
+--     stays hidden even when its replacement is not cleared: drafting must not fall back
+--     to an outdated value, and supersession never grants access to the replacement.
+
+-- SECURITY DEFINER only to avoid policy recursion on `facts`; it answers for the caller's rows only.
+CREATE OR REPLACE FUNCTION public.fact_is_superseded(p_fact_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.facts g
+    WHERE g.supersedes_fact_id = p_fact_id
+      AND g.owner_id = auth.uid()
+  );
+$$;
+
+REVOKE EXECUTE ON FUNCTION public.fact_is_superseded(uuid) FROM public, anon;
+GRANT EXECUTE ON FUNCTION public.fact_is_superseded(uuid) TO authenticated;
+
 DROP POLICY IF EXISTS facts_recipient_scope_restrictive ON public.facts;
 
 CREATE POLICY facts_recipient_scope_restrictive
@@ -176,6 +199,7 @@ CREATE POLICY facts_recipient_scope_restrictive
     NULLIF(current_setting('app.recipient', true), '') IS NULL
     OR (
       company_restriction = false
+      AND NOT public.fact_is_superseded(facts.id)
       AND EXISTS (
         SELECT 1
         FROM public.fact_audience fa
@@ -276,3 +300,57 @@ CREATE TRIGGER trg_protect_company_restriction_fact
   BEFORE UPDATE ON public.facts
   FOR EACH ROW
   EXECUTE FUNCTION public.protect_company_restriction_fact();
+
+-- ----------------------------------------------------------------------------
+-- 6. Supersession integrity
+--    A link must point to an earlier-or-same-time fact of the same owner and must not
+--    form a cycle. Runs as the caller, so another owner's fact is simply not found.
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.validate_fact_supersession()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+DECLARE
+  v_target public.facts%ROWTYPE;
+  v_cursor uuid;
+  v_steps  int := 0;
+BEGIN
+  IF NEW.supersedes_fact_id IS NULL THEN
+    RETURN NEW;
+  END IF;
+
+  IF NEW.supersedes_fact_id = NEW.id THEN
+    RAISE EXCEPTION 'Fact % cannot supersede itself.', NEW.id USING ERRCODE = '23514';
+  END IF;
+
+  SELECT * INTO v_target FROM public.facts WHERE id = NEW.supersedes_fact_id;
+  IF NOT FOUND OR v_target.owner_id <> NEW.owner_id THEN
+    RAISE EXCEPTION 'Superseded fact % does not exist for this owner.', NEW.supersedes_fact_id
+      USING ERRCODE = '23514';
+  END IF;
+
+  IF v_target.spoken_at > NEW.spoken_at THEN
+    RAISE EXCEPTION 'Fact % cannot supersede the later fact %.', NEW.id, v_target.id USING ERRCODE = '23514';
+  END IF;
+
+  v_cursor := v_target.supersedes_fact_id;
+  WHILE v_cursor IS NOT NULL LOOP
+    v_steps := v_steps + 1;
+    IF v_cursor = NEW.id OR v_steps > 100 THEN
+      RAISE EXCEPTION 'Supersession of % by % would create a cycle.', NEW.supersedes_fact_id, NEW.id
+        USING ERRCODE = '23514';
+    END IF;
+    SELECT supersedes_fact_id INTO v_cursor FROM public.facts WHERE id = v_cursor;
+  END LOOP;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_validate_fact_supersession ON public.facts;
+
+CREATE TRIGGER trg_validate_fact_supersession
+  BEFORE INSERT OR UPDATE OF supersedes_fact_id, owner_id, spoken_at ON public.facts
+  FOR EACH ROW
+  EXECUTE FUNCTION public.validate_fact_supersession();
