@@ -85,7 +85,18 @@ export const RECIPIENT_KEYS = ["rachel", "vp"];
 export const SYNC_MEETING_KEY = "meeting_2026_12_10_internal";
 
 // Each browser gets its own anonymous user, so visitors never see or change each other's data.
-export async function ensureSession(): Promise<void> {
+let session: Promise<void> | null = null;
+
+// Shared so concurrent callers (StrictMode runs effects twice in dev) sign in only once.
+export function ensureSession(): Promise<void> {
+  session ??= startSession().catch((err) => {
+    session = null;
+    throw err;
+  });
+  return session;
+}
+
+async function startSession(): Promise<void> {
   const { data } = await supabase.auth.getSession();
   if (data.session) return;
   const { error } = await supabase.auth.signInAnonymously();
