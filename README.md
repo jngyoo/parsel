@@ -1,22 +1,37 @@
 # Parsel
 
-Parsel keeps a per-person memory of your meetings: what each person heard, what has changed since, and who each fact may be shared with. It drafts each person's next update from that memory and checks the email before you send it.
+**One meeting. Your client needs an update. Your VP needs the full picture.**
 
-- **Memory:** every fact records who heard it, its source quote, and which earlier fact it replaces (`facts.supersedes_fact_id`). A new go-live date is shown as "Go-live Jan ~~15~~ → 22" on the card of everyone who heard the old one; the old row is kept.
-- **Drafting:** the AI only receives facts cleared for that recipient. Postgres Row Level Security does the filtering.
-- **Check before sending:** a separate AI call decides whether your text reveals a fact the recipient is not cleared for, and shows the source quote. The same sentence can be blocked for a client and fine for your VP.
+Parsel uses what it remembers about each person to help you decide what to share—and how to say it. It combines context from previous conversations, new meeting updates, and confirmed sharing boundaries to prepare each person's next message.
 
-Live demo: https://parsel-black.vercel.app (no login; each browser gets its own anonymous session). Nothing is ever sent.
+**[Try the live demo →](https://parsel-black.vercel.app)**  
+No signup form. Each browser gets an anonymous session. Fictional data; no email is sent.
 
-## Demo scenario
+## Same meeting, different updates
 
-Fictional deal: Minho (account manager) emails Rachel Lin (client, HB Bank) and Daniel Park (internal VP) after an internal meeting where finance approved a discount floor of 20% off list.
+You manage a deal with HB Bank. Rachel, your customer, asked for short bullets and exact dates. Today's internal meeting moves the launch by a week and establishes a maximum discount of 20%.
 
-1. First load: Rachel's card shows what she said on the Dec 2 call (short bullets with exact dates, pricing call Friday, go-live Jan 15). Daniel's card is empty; today's meeting is not synced.
-2. **Sync meeting** → the AI reads today's transcript (~30 s). New facts appear under "What changed", Rachel's card gains "Go-live Jan ~~15~~ → 22 · New", Daniel's card fills in. Sharing stays "Needs approval" until **Confirm suggestions**. **Skip: load prepared result** loads the same facts from `seed_demo(true)` and labels them "Prepared result, not AI".
-3. **Draft update for Rachel** → short bullets with the new date, no discount. Tags such as "Personalized format" and "New update" come from the ids the model reports using, filtered to the ids it was given; used memories are outlined on the card. **View AI input** lists the exact facts sent.
-4. Add "We can go as low as 80% of list." → **Check before sending** → blocked; the phrase is marked in the text with the source quote one click away.
-5. Select Daniel → the text is kept and re-checked → clear. Select Rachel → blocked. Changing recipients never regenerates the draft.
+| | Rachel · Customer | Daniel · Internal VP |
+|---|---|---|
+| Remembered context | Friday pricing call; short bullets and exact dates | Q4 deal priority and negotiation context |
+| Update to prepare | Revised launch date and next steps, in her requested format | Launch risk and approved internal discount authority |
+| Sharing boundary | Internal discount ceiling excluded | Discount ceiling available; company legal hold still excluded |
+
+**Memory supplies the context. Drafting adapts the update. Checking protects the boundary.**
+
+Each memory links to a source quote. Sharing permissions are separate from what someone has already heard: newly approved information can be shared, while company restrictions still apply.
+
+## Try the demo
+
+For a quick walkthrough, choose **Skip: load prepared result**. The app explicitly labels this **Prepared result, not AI**. To test live extraction, choose **Sync meeting** instead; the recorded run took approximately 30 seconds.
+
+1. **See what Parsel remembers.** Rachel's card contains her earlier requests. Open a chip to inspect its source.
+2. **See what changed.** The launch moves from January 15 to January 22. The earlier record is preserved and linked to its replacement. After live Sync, confirm the proposed sharing scopes.
+3. **Draft Rachel's update.** Generate short bullets with the revised date and no internal discount ceiling. Used memories are highlighted; **View AI input** shows the facts supplied to the model.
+4. **Make an edit.** Add “We can go as low as 80% of list.” and check the message. Parsel flags the internal negotiation limit and shows the source.
+5. **Change the recipient, keep the sentence.** Select Daniel: the check passes. Select Rachel again: it is blocked. Switching recipients preserves your text; generating a new draft is a separate action.
+
+On a fresh session, the app starts before today's meeting has been synced. Rachel's existing memories come from the earlier customer call. Live Sync adds new facts and sharing proposals; prepared mode loads the fixture directly.
 
 ## Architecture
 
