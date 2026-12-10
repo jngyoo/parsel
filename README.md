@@ -38,7 +38,7 @@ On a fresh session, the app starts before today's meeting has been synced. Rache
 `?workspace=mine` runs the same memory, sharing, draft and check flow on your own meetings. It uses a separate anonymous session (storage key `parsel-mine`), so it never shares data with the demo, and it never loads the demo seed.
 
 1. Enter your name as it appears in your meetings.
-2. **Create import key**, copy it, and save it with `mkdir -p ~/.parsel && pbpaste > ~/.parsel/import-token`. Only its SHA-256 is stored; a new key replaces the old one.
+2. **Create import key**, copy it, and save it with `mkdir -p -m 700 ~/.parsel && (umask 077 && pbpaste > ~/.parsel/import-token)` (readable only by you). Only its SHA-256 is stored; a new key replaces the old one.
 3. Import a meeting: `node scripts/import-meeting.mjs meeting.json`, where `meeting.json` is `{ "source": "granola" | "wispr", "external_id", "title", "held_at", "attendees": [names], "transcript" }`. Re-importing the same `external_id` prints `already imported`. Attendees are matched to your people by name (case-insensitive); unknown names become new people tagged Customer.
 4. On load, pending meetings are synced one at a time, oldest first, so a later meeting can supersede facts from an earlier one. A failed Sync shows Retry.
 

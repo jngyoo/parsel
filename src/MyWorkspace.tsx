@@ -16,7 +16,7 @@ import {
 import { DraftButton, DraftCard, useComposer } from "./Composer";
 import { formatTime, meetingStatusText, MeetingCard, MeetingRow, pendingSuggestions, PersonCard, SOURCE_TEXT, type MeetingStatus } from "./components";
 
-const SAVE_KEY_COMMAND = "mkdir -p ~/.parsel && pbpaste > ~/.parsel/import-token";
+const SAVE_KEY_COMMAND = "mkdir -p -m 700 ~/.parsel && (umask 077 && pbpaste > ~/.parsel/import-token)";
 const IMPORT_COMMAND = "node scripts/import-meeting.mjs meeting.json";
 const NO_RECIPIENTS: WorkspaceState["recipients"] = [];
 
