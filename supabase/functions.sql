@@ -334,7 +334,7 @@ BEGIN
       company_restriction, heard_by, supersedes_fact_id
     ) VALUES (
       v_owner, v_key, v_item->>'label', v_item->>'text', p_meeting_id, v_item->>'speaker',
-      (v_item->>'spoken_at')::timestamptz, v_quote, v_company, v_meeting.attendee_ids, v_target
+      COALESCE((v_item->>'spoken_at')::timestamptz, v_meeting.held_at), v_quote, v_company, v_meeting.attendee_ids, v_target
     )
     RETURNING id INTO v_new_id;
     v_touched := v_touched || v_new_id;

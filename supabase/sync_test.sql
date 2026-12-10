@@ -225,6 +225,21 @@ BEGIN
     'expected', 'versioned=1, added=0; new fact supersedes SE, unset/ai_suggested; SE row kept',
     'actual', v_res::text || '; new=' || v_status);
 
+  -- #14 The model omits the timestamp of a kept fact: its known source time is not overwritten.
+  SELECT spoken_at::text INTO v_err FROM public.facts WHERE id = v_jan22;
+  UPDATE public.meetings SET raw_transcript = raw_transcript || E'\n[00:09:30] Speaker 1: Thanks all.' WHERE id = v_m10;
+  SELECT encode(sha256(convert_to(raw_transcript, 'UTF8')), 'hex') INTO v_sha FROM public.meetings WHERE id = v_m10;
+  SELECT jsonb_agg(CASE WHEN normalize_quote(e->>'quote') = normalize_quote(f.quote)
+                        THEN e || jsonb_build_object('spoken_at', NULL) ELSE e END)
+    INTO v_extract FROM jsonb_array_elements(v_extract) e, public.facts f WHERE f.id = v_jan22;
+  v_res := public.apply_sync(v_m10, v_sha, v_extract);
+  IF (v_res->>'added')::int + (v_res->>'versioned')::int <> 0 OR public.fact_is_superseded(v_jan22)
+     OR (SELECT spoken_at::text FROM public.facts WHERE id = v_jan22) IS DISTINCT FROM v_err THEN
+    RAISE EXCEPTION '[Test 14 FAILED] res=% before=% after=%', v_res, v_err, (SELECT spoken_at FROM public.facts WHERE id = v_jan22);
+  END IF;
+  v_results := v_results || jsonb_build_object('test_no', 14, 'check_name', 'Kept fact extracted without a timestamp',
+    'expected', 'kept; spoken_at unchanged', 'actual', v_res::text || '; spoken_at=' || v_err);
+
   -- #9 Company restriction survives Sync and cannot be cleared by the user.
   BEGIN
     UPDATE public.fact_audience SET status = 'cleared', decided_by = 'user_confirmed' WHERE fact_id = v_legal AND recipient_id = v_vp;

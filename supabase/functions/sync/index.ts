@@ -134,7 +134,7 @@ serve(async (req) => {
     label: fact.label,
     text: fact.text,
     speaker: fact.speaker_name ?? fact.speaker_label,
-    spoken_at: new Date(heldAt + elapsedMs(fact.timestamp)).toISOString(),
+    spoken_at: elapsedMs(fact.timestamp) === null ? null : new Date(heldAt + elapsedMs(fact.timestamp)!).toISOString(),
     quote: fact.quote,
     company_restriction: fact.company_restriction,
     supersedes_fact_id: fact.supersedes_fact_key ? earlierIdByKey.get(fact.supersedes_fact_key) ?? null : null,
@@ -187,9 +187,10 @@ async function sha256Hex(text: string): Promise<string> {
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function elapsedMs(timestamp: string | null): number {
+// null when the model gave no usable timestamp; apply_sync then keeps a matched fact's known time.
+function elapsedMs(timestamp: string | null): number | null {
   const match = timestamp?.match(/^(\d{1,2}):(\d{2}):(\d{2})$/);
-  if (!match) return 0;
+  if (!match) return null;
   const [, h, m, s] = match.map(Number);
   return ((h * 60 + m) * 60 + s) * 1000;
 }
