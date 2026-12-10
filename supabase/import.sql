@@ -50,6 +50,8 @@ BEGIN
     RAISE EXCEPTION 'Enter your name before creating an import key.' USING ERRCODE = '22023';
   END IF;
 
+  -- Waits for in-flight imports that used the old key.
+  PERFORM pg_advisory_xact_lock(hashtext('import_meeting:' || v_owner::text));
   v_token := 'prsl_' || encode(gen_random_bytes(24), 'hex');
   INSERT INTO public.import_tokens (owner_id, token_hash)
   VALUES (v_owner, encode(sha256(convert_to(v_token, 'UTF8')), 'hex'))
@@ -100,7 +102,15 @@ BEGIN
   END IF;
 
   -- Serialize imports per owner so a retried import cannot create duplicate people or meetings.
+  -- Key rotation and delete_my_data take the same lock, so recheck the key once it is held.
   PERFORM pg_advisory_xact_lock(hashtext('import_meeting:' || v_owner::text));
+  IF NOT EXISTS (
+    SELECT 1 FROM public.import_tokens
+    WHERE owner_id = v_owner AND token_hash = encode(sha256(convert_to(p_token, 'UTF8')), 'hex')
+  ) THEN
+    RAISE EXCEPTION 'Import key not recognized. Create a new key in My workspace and save it to ~/.parsel/import-token.'
+      USING ERRCODE = '28000';
+  END IF;
 
   IF EXISTS (
     SELECT 1 FROM public.meetings
@@ -151,6 +161,7 @@ BEGIN
   IF v_owner IS NULL THEN
     RAISE EXCEPTION 'Sign-in required. Reload the page.' USING ERRCODE = '42501';
   END IF;
+  PERFORM pg_advisory_xact_lock(hashtext('import_meeting:' || v_owner::text));
   DELETE FROM public.draft_logs    WHERE owner_id = v_owner;
   DELETE FROM public.fact_audience WHERE owner_id = v_owner;
   DELETE FROM public.facts         WHERE owner_id = v_owner;
