@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { decideShare, ensureSession, loadState, resetDemo, syncMeeting, SYNC_MEETING_KEY, type ShareStatus, type WorkspaceState } from "./api";
 import { DraftButton, DraftCard, useComposer } from "./Composer";
 import { MeetingCard, PersonCard, pendingSuggestions, type SyncSource, type SyncState } from "./components";
@@ -32,7 +32,10 @@ export default function App() {
     return state;
   }, []);
 
+  const started = useRef(false);
   useEffect(() => {
+    if (started.current) return;
+    started.current = true;
     (async () => {
       try {
         await ensureSession();
