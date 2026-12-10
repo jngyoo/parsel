@@ -297,7 +297,7 @@ BEGIN
       AND f.source_meeting_id = p_meeting_id
       AND NOT (f.id = ANY (v_touched))
       AND NOT public.fact_is_superseded(f.id)
-      AND f.spoken_at = (v_item->>'spoken_at')::timestamptz
+      AND f.spoken_at = COALESCE((v_item->>'spoken_at')::timestamptz, v_meeting.held_at)
       -- A fact whose quote is still extracted is matched by quote, even if its timestamp moved.
       AND NOT EXISTS (
         SELECT 1 FROM jsonb_array_elements(COALESCE(p_facts, '[]'::jsonb)) e

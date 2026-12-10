@@ -21,7 +21,7 @@ DECLARE
   v_jan15 uuid; v_jan22 uuid; v_discount uuid; v_legal uuid; v_se uuid;
   v_keys text[]; v_status text; v_by text; v_sugg text; v_cnt int; v_ids_before uuid[]; v_ids_after uuid[];
   v_extract jsonb; v_res jsonb; v_sha text; v_new_discount uuid; v_err text;
-  v_results jsonb := '[]'::jsonb; v_row jsonb;
+  v_results jsonb := '[]'::jsonb; v_row jsonb; v_new_id_untimed uuid;
 BEGIN
   EXECUTE 'SET LOCAL ROLE authenticated';
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_user2, 'role', 'authenticated')::text, true);
@@ -239,6 +239,26 @@ BEGIN
   END IF;
   v_results := v_results || jsonb_build_object('test_no', 14, 'check_name', 'Kept fact extracted without a timestamp',
     'expected', 'kept; spoken_at unchanged', 'actual', v_res::text || '; spoken_at=' || v_err);
+
+  -- #15 An untimed utterance is added, then edited, both times without a timestamp: the edit is versioned, not unlinked.
+  UPDATE public.meetings SET raw_transcript = raw_transcript || E'\nSpeaker 2: Untimed remark one.' WHERE id = v_m10;
+  SELECT encode(sha256(convert_to(raw_transcript, 'UTF8')), 'hex') INTO v_sha FROM public.meetings WHERE id = v_m10;
+  v_extract := v_extract || jsonb_build_array(jsonb_build_object(
+    'fact_key', 'untimed_remark', 'label', 'Untimed', 'text', 'Untimed remark.', 'speaker', 'Speaker 2', 'spoken_at', NULL,
+    'quote', 'Untimed remark one.', 'company_restriction', false, 'supersedes_fact_id', NULL, 'suggestions', '[]'::jsonb));
+  v_res := public.apply_sync(v_m10, v_sha, v_extract);
+  SELECT id INTO v_new_id_untimed FROM public.facts WHERE fact_key = 'untimed_remark';
+  UPDATE public.meetings SET raw_transcript = replace(raw_transcript, 'Untimed remark one.', 'Untimed remark two.') WHERE id = v_m10;
+  SELECT encode(sha256(convert_to(raw_transcript, 'UTF8')), 'hex') INTO v_sha FROM public.meetings WHERE id = v_m10;
+  SELECT jsonb_agg(CASE WHEN e->>'fact_key' = 'untimed_remark' THEN e || jsonb_build_object('quote', 'Untimed remark two.') ELSE e END)
+    INTO v_extract FROM jsonb_array_elements(v_extract) e;
+  v_res := public.apply_sync(v_m10, v_sha, v_extract);
+  IF v_new_id_untimed IS NULL OR (v_res->>'versioned')::int <> 1 OR (v_res->>'added')::int <> 0
+     OR NOT EXISTS (SELECT 1 FROM public.facts WHERE supersedes_fact_id = v_new_id_untimed) THEN
+    RAISE EXCEPTION '[Test 15 FAILED] res=%', v_res;
+  END IF;
+  v_results := v_results || jsonb_build_object('test_no', 15, 'check_name', 'Untimed utterance edited without a timestamp',
+    'expected', 'versioned=1, added=0; new fact supersedes the untimed one', 'actual', v_res::text);
 
   -- #9 Company restriction survives Sync and cannot be cleared by the user.
   BEGIN
