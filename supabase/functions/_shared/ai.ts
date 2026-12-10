@@ -1,22 +1,20 @@
 import Anthropic from "npm:@anthropic-ai/sdk";
 import { HttpError } from "./http.ts";
+import { SYSTEM_PROMPTS } from "./prompts.generated.ts";
 
 export const MODEL = "claude-opus-5-5";
 
-const client = new Anthropic({ timeout: 45_000, maxRetries: 1 });
+let client: Anthropic | null = null;
 
-export type PromptName = "ingest" | "draft" | "check";
-
-const promptCache = new Map<PromptName, string>();
-
-async function systemPrompt(name: PromptName): Promise<string> {
-  let text = promptCache.get(name);
-  if (!text) {
-    text = await Deno.readTextFile(new URL(`./prompts/${name}_system.md`, import.meta.url));
-    promptCache.set(name, text);
-  }
-  return text;
+function anthropic(): Anthropic {
+  if (client) return client;
+  const apiKey = Deno.env.get("ANTHROPIC_API_KEY");
+  if (!apiKey) throw new HttpError(500, "ANTHROPIC_API_KEY is not set in the Supabase Edge Function secrets.");
+  client = new Anthropic({ apiKey, timeout: 45_000, maxRetries: 1 });
+  return client;
 }
+
+export type PromptName = keyof typeof SYSTEM_PROMPTS;
 
 // One stateless request per call: the model sees only the system prompt and `input`,
 // never earlier turns, other recipients' drafts, or anything the caller did not pass in.
@@ -26,12 +24,12 @@ export async function generateJson<T>(
   schema: Record<string, unknown>,
   effort: "low" | "medium" | "high",
 ): Promise<T> {
-  const response = await client.beta.messages.create({
+  const response = await anthropic().beta.messages.create({
     model: MODEL,
     max_tokens: 8000,
     betas: ["server-side-fallback-2026-07-01"],
     fallbacks: "default",
-    system: await systemPrompt(prompt),
+    system: SYSTEM_PROMPTS[prompt],
     messages: [{ role: "user", content: JSON.stringify(input) }],
     output_config: { effort, format: { type: "json_schema", schema } },
   } as never);

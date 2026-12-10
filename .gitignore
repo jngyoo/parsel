@@ -4,3 +4,4 @@ dist/
 !.env.example
 .vercel/
 prompts/__pycache__/
+.vercel

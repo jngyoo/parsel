@@ -27,7 +27,8 @@ export function serve(handler: (req: Request, body: Record<string, unknown>) => 
     } catch (err) {
       if (err instanceof HttpError) return json({ error: err.message }, err.status);
       console.error(err);
-      return json({ error: "Server error. Try again, or reset the demo." }, 500);
+      const detail = err instanceof Error ? err.message : (err as { message?: string })?.message ?? String(err);
+      return json({ error: `Server error (${detail}). Try again, or reset the demo.` }, 500);
     }
   });
 }
