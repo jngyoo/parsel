@@ -1,7 +1,7 @@
 -- ============================================================================
 -- Parsel supersession & Sync persistence suite (`sync_test.sql`)
 --
--- How to run: after schema.sql -> seed_demo.sql -> rls.sql -> functions.sql,
+-- How to run: after schema.sql -> seed_demo.sql -> rls.sql -> functions.sql -> import.sql,
 -- run this file in the Supabase SQL Editor (or psql as a superuser).
 -- Checks run as `authenticated` with real RLS. apply_sync receives a hand-built
 -- extraction, so these checks are deterministic and do not call the model.
@@ -22,6 +22,8 @@ DECLARE
   v_keys text[]; v_status text; v_by text; v_sugg text; v_cnt int; v_ids_before uuid[]; v_ids_after uuid[];
   v_extract jsonb; v_res jsonb; v_sha text; v_new_discount uuid; v_err text;
   v_results jsonb := '[]'::jsonb; v_row jsonb; v_new_id_untimed uuid;
+  v_ma uuid; v_mb uuid; v_mz uuid; v_ta text; v_tb text; v_tz text;
+  v_march3 uuid; v_march7 uuid; v_march10 uuid; v_budget uuid; v_hold uuid; v_mb_extract jsonb;
 BEGIN
   EXECUTE 'SET LOCAL ROLE authenticated';
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_user2, 'role', 'authenticated')::text, true);
@@ -271,6 +273,82 @@ BEGIN
   END IF;
   v_results := v_results || jsonb_build_object('test_no', 9, 'check_name', 'Clear legal hold after Sync',
     'expected', 'rejected', 'actual', v_err);
+
+  -- #16 Older meeting imported after a later one was synced: chronology, not import order.
+  v_tb := E'[00:00:10] Alex: Launch moves to March 10.\n[00:00:20] Alex: Budget is 50K.\n[00:00:30] Legal: Legal hold on pricing.';
+  INSERT INTO public.meetings (title, held_at, source, external_id, raw_transcript)
+  VALUES ('Follow-up', '2026-12-20T01:00:00Z', 'granola', 'bf-b', v_tb) RETURNING id INTO v_mb;
+  v_mb_extract := jsonb_build_array(
+    jsonb_build_object('fact_key', 'bf_launch', 'label', 'Launch March 10', 'text', 'Launch is March 10.', 'speaker', 'Alex',
+      'spoken_at', '2026-12-20T01:00:10Z', 'quote', 'Launch moves to March 10.', 'company_restriction', false,
+      'supersedes_fact_id', NULL, 'suggestions', jsonb_build_array(jsonb_build_object('recipient_id', v_rachel, 'status', 'cleared', 'reason', 't'))),
+    jsonb_build_object('fact_key', 'bf_budget', 'label', 'Budget', 'text', 'Budget is 50K.', 'speaker', 'Alex',
+      'spoken_at', '2026-12-20T01:00:20Z', 'quote', 'Budget is 50K.', 'company_restriction', false,
+      'supersedes_fact_id', NULL, 'suggestions', jsonb_build_array(jsonb_build_object('recipient_id', v_rachel, 'status', 'cleared', 'reason', 't'))),
+    jsonb_build_object('fact_key', 'bf_hold', 'label', 'Legal hold', 'text', 'Pricing is under legal hold.', 'speaker', 'Legal',
+      'spoken_at', '2026-12-20T01:00:30Z', 'quote', 'Legal hold on pricing.', 'company_restriction', true,
+      'supersedes_fact_id', NULL, 'suggestions', jsonb_build_array(jsonb_build_object('recipient_id', v_rachel, 'status', 'restricted', 'reason', 't'))));
+  PERFORM public.apply_sync(v_mb, encode(sha256(convert_to(v_tb, 'UTF8')), 'hex'), v_mb_extract);
+  SELECT id INTO v_march10 FROM public.facts WHERE quote = 'Launch moves to March 10.';
+  SELECT id INTO v_budget FROM public.facts WHERE quote = 'Budget is 50K.';
+  SELECT id INTO v_hold FROM public.facts WHERE quote = 'Legal hold on pricing.';
+  UPDATE public.fact_audience SET status = 'cleared', decided_by = 'user_confirmed' WHERE fact_id = v_march10 AND recipient_id = v_rachel;
+  UPDATE public.fact_audience SET status = 'restricted', decided_by = 'user_confirmed' WHERE fact_id = v_budget AND recipient_id = v_rachel;
+
+  v_ta := '[00:00:10] Alex: Launch is March 3.';
+  INSERT INTO public.meetings (title, held_at, source, external_id, raw_transcript)
+  VALUES ('Kickoff', '2026-12-15T01:00:00Z', 'wispr', 'bf-a', v_ta) RETURNING id INTO v_ma;
+  PERFORM public.apply_sync(v_ma, encode(sha256(convert_to(v_ta, 'UTF8')), 'hex'), jsonb_build_array(
+    jsonb_build_object('fact_key', 'bf_launch', 'label', 'Launch March 3', 'text', 'Launch is March 3.', 'speaker', 'Alex',
+      'spoken_at', '2026-12-15T01:00:10Z', 'quote', 'Launch is March 3.', 'company_restriction', false,
+      'supersedes_fact_id', NULL, 'suggestions', '[]'::jsonb)));
+  SELECT id INTO v_march3 FROM public.facts WHERE quote = 'Launch is March 3.';
+  -- Even an approved older fact stays out of drafts while the later meeting is waiting to be re-read.
+  INSERT INTO public.fact_audience (fact_id, recipient_id, status, decided_by) VALUES (v_march3, v_rachel, 'cleared', 'user_confirmed');
+  SELECT array_agg(id) INTO v_ids_before FROM public.cleared_facts_for(v_rachel) WHERE id IN (v_march3, v_march10);
+  SELECT sync_status || '/' || needs_reprocess || '/' || (synced_transcript_sha256 IS NULL) INTO v_status FROM public.meetings WHERE id = v_mb;
+  IF v_status <> 'pending/true/true' OR v_ids_before IS DISTINCT FROM ARRAY[v_march10] THEN
+    RAISE EXCEPTION '[Test 16 FAILED] later meeting=% drafted=%', v_status, v_ids_before;
+  END IF;
+
+  -- Re-read of the later meeting: same utterances, now linked to the older fact.
+  v_mb_extract := jsonb_set(v_mb_extract, '{0,supersedes_fact_id}', to_jsonb(v_march3));
+  v_res := public.apply_sync(v_mb, encode(sha256(convert_to(v_tb, 'UTF8')), 'hex'), v_mb_extract);
+  SELECT array_agg(id) INTO v_ids_after FROM public.cleared_facts_for(v_rachel) WHERE id IN (v_march3, v_march10);
+  SELECT string_agg(fa.status || '/' || fa.decided_by, ',' ORDER BY f.spoken_at) INTO v_by
+  FROM public.fact_audience fa JOIN public.facts f ON f.id = fa.fact_id
+  WHERE fa.recipient_id = v_rachel AND f.source_meeting_id = v_mb;
+  IF (v_res->>'kept')::int <> 3 OR (v_res->>'relinked')::int <> 1
+     OR (SELECT supersedes_fact_id FROM public.facts WHERE id = v_march10) IS DISTINCT FROM v_march3
+     OR (SELECT needs_reprocess FROM public.meetings WHERE id = v_mb)
+     OR v_by <> 'cleared/user_confirmed,restricted/user_confirmed,restricted/company'
+     OR v_ids_after IS DISTINCT FROM ARRAY[v_march10] THEN
+    RAISE EXCEPTION '[Test 16 FAILED] % decisions=% drafted=%', v_res, v_by, v_ids_after;
+  END IF;
+  v_results := v_results || jsonb_build_object('test_no', 16, 'check_name', 'Older meeting synced after a later one',
+    'expected', 'later meeting queued; older fact not drafted; re-read keeps 3 rows and decisions, links March 10 -> March 3',
+    'actual', 'queued=' || v_status || '; drafted before=' || (v_ids_before = ARRAY[v_march10]) || '; ' || v_res::text || '; ' || v_by);
+
+  -- #17 A meeting between them, not linked by the model: re-read hands the old link down so
+  --     March 3 never becomes current again.
+  v_tz := '[00:00:10] Alex: Launch is March 7.';
+  INSERT INTO public.meetings (title, held_at, source, external_id, raw_transcript)
+  VALUES ('Mid check-in', '2026-12-17T01:00:00Z', 'granola', 'bf-z', v_tz) RETURNING id INTO v_mz;
+  PERFORM public.apply_sync(v_mz, encode(sha256(convert_to(v_tz, 'UTF8')), 'hex'), jsonb_build_array(
+    jsonb_build_object('fact_key', 'bf_launch', 'label', 'Launch March 7', 'text', 'Launch is March 7.', 'speaker', 'Alex',
+      'spoken_at', '2026-12-17T01:00:10Z', 'quote', 'Launch is March 7.', 'company_restriction', false,
+      'supersedes_fact_id', NULL, 'suggestions', '[]'::jsonb)));
+  SELECT id INTO v_march7 FROM public.facts WHERE quote = 'Launch is March 7.';
+  v_mb_extract := jsonb_set(v_mb_extract, '{0,supersedes_fact_id}', to_jsonb(v_march7));
+  v_res := public.apply_sync(v_mb, encode(sha256(convert_to(v_tb, 'UTF8')), 'hex'), v_mb_extract);
+  IF (SELECT supersedes_fact_id FROM public.facts WHERE id = v_march10) IS DISTINCT FROM v_march7
+     OR (SELECT supersedes_fact_id FROM public.facts WHERE id = v_march7) IS DISTINCT FROM v_march3
+     OR (SELECT status FROM public.fact_audience WHERE fact_id = v_march10 AND recipient_id = v_rachel) <> 'cleared' THEN
+    RAISE EXCEPTION '[Test 17 FAILED] %', v_res;
+  END IF;
+  v_results := v_results || jsonb_build_object('test_no', 17, 'check_name', 'Unlinked middle meeting, later meeting re-read',
+    'expected', 'March 10 -> March 7 -> March 3; March 10 still cleared',
+    'actual', v_res::text);
 
   -- #10 Another user cannot Sync into, or read, this user's meeting.
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_user2, 'role', 'authenticated')::text, true);

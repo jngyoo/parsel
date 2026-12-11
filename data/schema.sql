@@ -41,6 +41,9 @@ CREATE TABLE IF NOT EXISTS public.meetings (
 
 -- SHA-256 of the raw_transcript the stored facts were last extracted from; lets Sync skip unchanged input.
 ALTER TABLE public.meetings ADD COLUMN IF NOT EXISTS synced_transcript_sha256 text;
+-- Set when an earlier meeting gained facts after this one was synced: this meeting must be re-read
+-- against that history, and facts from meetings before it stay out of drafts until then.
+ALTER TABLE public.meetings ADD COLUMN IF NOT EXISTS needs_reprocess boolean NOT NULL DEFAULT false;
 
 CREATE INDEX IF NOT EXISTS meetings_owner_id_idx
   ON public.meetings (owner_id);

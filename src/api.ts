@@ -23,6 +23,8 @@ export type Meeting = {
   source: "demo" | "granola" | "wispr";
   sync_status: SyncStatus;
   sync_error: string | null;
+  // An earlier meeting was added after this one was synced; it is re-read on the next Sync.
+  needs_reprocess: boolean;
   title: string;
   held_at: string;
   attendee_ids: string[];
@@ -42,6 +44,8 @@ export type Fact = {
   supersedes_fact_id: string | null;
   heard_by: string[];
   audience: Record<string, ShareStatus>;
+  // A later meeting is waiting to be re-read and may replace this fact; drafts leave it out until then.
+  awaiting_resync: boolean;
 };
 
 export type Suggestion = { recipient_id: string; status: ShareStatus; reason: string };
@@ -114,7 +118,7 @@ export async function loadState(): Promise<WorkspaceState> {
     supabase.from("people").select("id, person_key, name, role, org, is_external"),
     supabase
       .from("meetings")
-      .select("id, meeting_key, source, sync_status, sync_error, title, held_at, attendee_ids, raw_transcript")
+      .select("id, meeting_key, source, sync_status, sync_error, needs_reprocess, title, held_at, attendee_ids, raw_transcript")
       .order("held_at"),
     supabase
       .from("facts")
@@ -127,6 +131,10 @@ export async function loadState(): Promise<WorkspaceState> {
   if (meetingsRes.error) throw new Error(`Could not load meetings: ${meetingsRes.error.message}`);
   if (factsRes.error) throw new Error(`Could not load facts: ${factsRes.error.message}`);
 
+  const meetings: Meeting[] = meetingsRes.data;
+  const heldAt = new Map(meetings.map((m) => [m.id, Date.parse(m.held_at)]));
+  // Same rule as public.fact_awaits_resync: held before some meeting that waits to be re-read.
+  const resyncBefore = Math.max(-Infinity, ...meetings.filter((m) => m.needs_reprocess).map((m) => Date.parse(m.held_at)));
   type AudienceRow = { recipient_id: string; status: ShareStatus; suggested_status: ShareStatus | null; suggestion_reason: string | null };
   const suggestions: Record<string, Suggestion[]> = {};
   const facts: Fact[] = factsRes.data.map(({ fact_audience, ...row }) => {
@@ -134,10 +142,14 @@ export async function loadState(): Promise<WorkspaceState> {
     suggestions[row.id] = rows.flatMap((a) =>
       a.suggested_status ? [{ recipient_id: a.recipient_id, status: a.suggested_status, reason: a.suggestion_reason ?? "" }] : [],
     );
-    return { ...row, label: row.label ?? row.text, audience: Object.fromEntries(rows.map((a) => [a.recipient_id, a.status])) };
+    return {
+      ...row,
+      label: row.label ?? row.text,
+      audience: Object.fromEntries(rows.map((a) => [a.recipient_id, a.status])),
+      awaiting_resync: (heldAt.get(row.source_meeting_id) ?? Infinity) < resyncBefore,
+    };
   });
   const people: Person[] = peopleRes.data;
-  const meetings: Meeting[] = meetingsRes.data;
   const recipients = workspace === "mine" ? byLatestMeeting(people.filter((p) => p.person_key !== "me"), meetings) : RECIPIENT_KEYS.flatMap((key) => people.filter((p) => p.person_key === key));
   return { people, recipients, meetings, facts, suggestions };
 }
@@ -157,6 +169,12 @@ export async function decideShare(factId: string, recipientId: string, status: S
 
 export async function syncMeeting(meetingId: string): Promise<SyncResult> {
   return callFunction<SyncResult>("sync", { meeting_id: meetingId });
+}
+
+// Proposes sharing for a recipient selected for drafting or sharing who was not yet evaluated.
+// Proposals only: everything stays unavailable to them until the user approves it.
+export async function evaluateRecipient(recipientId: string): Promise<void> {
+  await callFunction("suggest", { recipient_id: recipientId });
 }
 
 export async function createMe(name: string): Promise<void> {
@@ -194,7 +212,7 @@ export async function deleteMyData(): Promise<void> {
   if (error) throw new Error(`Could not delete your data: ${error.message}`);
 }
 
-export async function callFunction<T>(name: "check" | "draft" | "sync", body: Record<string, unknown>): Promise<T> {
+export async function callFunction<T>(name: "check" | "draft" | "sync" | "suggest", body: Record<string, unknown>): Promise<T> {
   const { data, error } = await supabase.functions.invoke(name, { body });
   if (error) {
     if (error instanceof FunctionsHttpError) {
