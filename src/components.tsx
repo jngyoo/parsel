@@ -13,6 +13,7 @@ const POLICY_EXCERPT = `CREATE POLICY facts_recipient_scope_restrictive ON publi
 
 const SHARE_TEXT: Record<ShareStatus, string> = { cleared: "Can know", restricted: "Private", unset: "Needs approval" };
 const RESYNC_MARKER: Marker = { kind: "hold", text: "Re-sync pending" };
+const CONFLICT_MARKER: Marker = { kind: "hold", text: "Conflict: review" };
 
 export function firstName(name: string | undefined) {
   return name?.split(" ")[0] ?? "";
@@ -62,6 +63,7 @@ export type FactContext = {
   suggestions: Record<string, Suggestion[]>;
   busy: boolean;
   onDecide: (factId: string, recipientId: string, status: ShareStatus) => void;
+  onResolveConflict?: (factId: string, otherId: string, replace: boolean) => void;
 };
 
 function FactSource(props: FactContext & { fact: Fact; previous?: Fact }) {
@@ -79,6 +81,29 @@ function FactSource(props: FactContext & { fact: Fact; previous?: Fact }) {
           case one of them replaces it.
         </p>
       )}
+      {fact.conflicts_with.map((id) => {
+        const other = props.facts.find((f) => f.id === id);
+        if (!other) return null;
+        const [older, newer] = Date.parse(other.spoken_at) < Date.parse(fact.spoken_at) ? [other, fact] : [fact, other];
+        return (
+          <div key={id} className="conflict">
+            <p className="source-meta">
+              Conflicts with “{other.label}” ({meetingTitle(other.source_meeting_id)}, {formatTime(other.spoken_at)}). Both are left out of
+              drafts until you resolve it; sharing approvals do not resolve it.
+            </p>
+            {props.onResolveConflict && (
+              <span className="share-actions">
+                <button disabled={props.busy} onClick={() => props.onResolveConflict!(fact.id, id, true)}>
+                  “{newer.label}” replaces “{older.label}”
+                </button>
+                <button disabled={props.busy} onClick={() => props.onResolveConflict!(fact.id, id, false)}>
+                  Both are current
+                </button>
+              </span>
+            )}
+          </div>
+        );
+      })}
       {previous && (
         <p className="source-meta">
           Replaces “{previous.label}” ({meetingTitle(previous.source_meeting_id)}, {formatTime(previous.spoken_at)}). The
@@ -183,6 +208,7 @@ export function MeetingCard(
   const items: ChipItem[] = fromMeeting.map((fact) => {
     const markers: Marker[] = [];
     if (fact.awaiting_resync) markers.push(RESYNC_MARKER);
+    if (fact.conflicts_with.length) markers.push(CONFLICT_MARKER);
     if (fact.company_restriction) markers.push({ kind: "private", text: "Legal hold" });
     else if (props.recipients.some((r) => (fact.audience[r.id] ?? "unset") === "unset"))
       markers.push({ kind: "hold", text: "Needs approval" });
@@ -263,7 +289,7 @@ export function MeetingCard(
   );
 }
 
-export const SOURCE_TEXT: Record<Meeting["source"], string> = { demo: "Demo", granola: "Granola", wispr: "Wispr Flow" };
+export const SOURCE_TEXT: Record<Meeting["source"], string> = { demo: "Demo", granola: "Granola", wispr: "Wispr Flow", manual: "Imported" };
 
 export type MeetingStatus = Meeting["sync_status"] | "syncing";
 
@@ -333,6 +359,7 @@ export function PersonCard(
     const markers: Marker[] = [];
     if (updates.includes(fact)) markers.push({ kind: "new", text: "New" });
     if (fact.awaiting_resync) markers.push(RESYNC_MARKER);
+    if (fact.conflicts_with.length) markers.push(CONFLICT_MARKER);
     if (fact.company_restriction) markers.push({ kind: "private", text: "Legal hold" });
     else if (status === "unset") markers.push({ kind: "hold", text: "Needs approval" });
     else if (status === "restricted") markers.push({ kind: "private", text: "Private" });

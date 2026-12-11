@@ -5,16 +5,15 @@ import { evaluateRecipients, extract, type MeetingRow, type Person, RECIPIENT_BA
 
 // The demo answer key covers only Rachel and Daniel, so demo meetings keep proposing for those two.
 const DEMO_RECIPIENT_KEYS = ["rachel", "vp"];
+const DEMO_MEETING_KEY = "meeting_2026_12_10_internal";
 
 serve(async (req, body) => {
   const db = userClient(req);
-  const meetingId = requireUuid(body.meeting_id, "meeting_id");
-
-  const { data: meeting, error: meetingError } = await db
-    .from("meetings")
-    .select("id, source, held_at, attendee_ids, raw_transcript, synced_transcript_sha256")
-    .eq("id", meetingId)
-    .maybeSingle();
+  // Clients released before My workspace send no meeting_id and mean the demo meeting.
+  const query = db.from("meetings").select("id, source, held_at, attendee_ids, raw_transcript, synced_transcript_sha256");
+  const { data: meeting, error: meetingError } = await (body.meeting_id === undefined
+    ? query.eq("meeting_key", DEMO_MEETING_KEY)
+    : query.eq("id", requireUuid(body.meeting_id, "meeting_id"))).maybeSingle();
   if (meetingError) throw meetingError;
   if (!meeting) throw new HttpError(404, "Meeting not found. Reload the page.");
 

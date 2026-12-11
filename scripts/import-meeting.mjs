@@ -1,6 +1,6 @@
 // Imports one meeting into My workspace (?workspace=mine). Node 24, no dependencies.
 // Usage: node scripts/import-meeting.mjs meeting.json
-// meeting.json: { source: "granola"|"wispr", external_id, title, held_at, attendees: [names], transcript }
+// meeting.json: { source: "granola"|"wispr"|"manual", external_id, title, held_at, attendees: [names], transcript }
 // The import key is read from ~/.parsel/import-token and never printed.
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";

@@ -196,3 +196,4 @@ button.wide { width: 100%; padding: 12px; font-size: 15px; }
   .editor { height: 260px; }
   .share-actions button { min-height: 32px; }
 }
+.conflict { margin: 6px 0; }

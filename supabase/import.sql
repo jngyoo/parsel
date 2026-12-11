@@ -7,13 +7,16 @@ ALTER TABLE public.meetings ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAUL
 ALTER TABLE public.meetings ADD COLUMN IF NOT EXISTS external_id text;
 ALTER TABLE public.meetings ADD COLUMN IF NOT EXISTS sync_status text NOT NULL DEFAULT 'pending';
 ALTER TABLE public.meetings ADD COLUMN IF NOT EXISTS sync_error text;
+-- Meetings synced before this column existed.
+UPDATE public.meetings SET sync_status = 'synced'
+WHERE sync_status = 'pending' AND synced_transcript_sha256 IS NOT NULL AND NOT needs_reprocess;
 
 -- People the user picked for drafting or sharing. Sync proposes sharing for them and for the
 -- meeting's attendees only; anyone else is evaluated when selected. Never grants access by itself.
 ALTER TABLE public.people ADD COLUMN IF NOT EXISTS share_target boolean NOT NULL DEFAULT false;
 
 ALTER TABLE public.meetings DROP CONSTRAINT IF EXISTS meetings_source_check;
-ALTER TABLE public.meetings ADD CONSTRAINT meetings_source_check CHECK (source IN ('demo', 'granola', 'wispr'));
+ALTER TABLE public.meetings ADD CONSTRAINT meetings_source_check CHECK (source IN ('demo', 'granola', 'wispr', 'manual'));
 ALTER TABLE public.meetings DROP CONSTRAINT IF EXISTS meetings_sync_status_check;
 ALTER TABLE public.meetings ADD CONSTRAINT meetings_sync_status_check CHECK (sync_status IN ('pending', 'synced', 'failed'));
 
@@ -92,8 +95,8 @@ BEGIN
       USING ERRCODE = '28000';
   END IF;
 
-  IF p_source IS NULL OR p_source NOT IN ('granola', 'wispr') THEN
-    RAISE EXCEPTION 'source must be "granola" or "wispr".' USING ERRCODE = '22023';
+  IF p_source IS NULL OR p_source NOT IN ('granola', 'wispr', 'manual') THEN
+    RAISE EXCEPTION 'source must be "granola", "wispr" or "manual".' USING ERRCODE = '22023';
   END IF;
   IF btrim(COALESCE(p_external_id, '')) = '' OR btrim(COALESCE(p_title, '')) = '' THEN
     RAISE EXCEPTION 'external_id and title must not be empty.' USING ERRCODE = '22023';

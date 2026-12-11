@@ -20,7 +20,7 @@ export type SyncStatus = "pending" | "synced" | "failed";
 export type Meeting = {
   id: string;
   meeting_key: string | null;
-  source: "demo" | "granola" | "wispr";
+  source: "demo" | "granola" | "wispr" | "manual";
   sync_status: SyncStatus;
   sync_error: string | null;
   // An earlier meeting was added after this one was synced; it is re-read on the next Sync.
@@ -46,6 +46,9 @@ export type Fact = {
   audience: Record<string, ShareStatus>;
   // A later meeting is waiting to be re-read and may replace this fact; drafts leave it out until then.
   awaiting_resync: boolean;
+  // Other current facts on the same topic from other meetings, not yet resolved (public.fact_in_conflict).
+  conflicts_with: string[];
+  conflict_reviewed: boolean;
 };
 
 export type Suggestion = { recipient_id: string; status: ShareStatus; reason: string };
@@ -123,7 +126,7 @@ export async function loadState(): Promise<WorkspaceState> {
     supabase
       .from("facts")
       .select(
-        "id, fact_key, label, text, speaker, spoken_at, quote, company_restriction, source_meeting_id, supersedes_fact_id, heard_by, fact_audience(recipient_id, status, suggested_status, suggestion_reason)",
+        "id, fact_key, label, text, speaker, spoken_at, quote, company_restriction, conflict_reviewed, source_meeting_id, supersedes_fact_id, heard_by, fact_audience(recipient_id, status, suggested_status, suggestion_reason)",
       )
       .order("spoken_at"),
   ]);
@@ -137,6 +140,22 @@ export async function loadState(): Promise<WorkspaceState> {
   const resyncBefore = Math.max(-Infinity, ...meetings.filter((m) => m.needs_reprocess).map((m) => Date.parse(m.held_at)));
   type AudienceRow = { recipient_id: string; status: ShareStatus; suggested_status: ShareStatus | null; suggestion_reason: string | null };
   const suggestions: Record<string, Suggestion[]> = {};
+  const replaced = new Set(factsRes.data.map((f) => f.supersedes_fact_id).filter(Boolean));
+  const topic = (key: string) => key.replace(/_[0-9]+$/, "");
+  const current = factsRes.data.filter((f) => !replaced.has(f.id));
+  type TopicRow = { id: string; fact_key: string; source_meeting_id: string; conflict_reviewed: boolean };
+  const conflictsWith = (row: TopicRow) =>
+    replaced.has(row.id)
+      ? []
+      : current
+          .filter(
+            (g) =>
+              g.id !== row.id &&
+              g.source_meeting_id !== row.source_meeting_id &&
+              topic(g.fact_key) === topic(row.fact_key) &&
+              !(g.conflict_reviewed && row.conflict_reviewed),
+          )
+          .map((g) => g.id);
   const facts: Fact[] = factsRes.data.map(({ fact_audience, ...row }) => {
     const rows = fact_audience as AudienceRow[];
     suggestions[row.id] = rows.flatMap((a) =>
@@ -147,6 +166,7 @@ export async function loadState(): Promise<WorkspaceState> {
       label: row.label ?? row.text,
       audience: Object.fromEntries(rows.map((a) => [a.recipient_id, a.status])),
       awaiting_resync: (heldAt.get(row.source_meeting_id) ?? Infinity) < resyncBefore,
+      conflicts_with: conflictsWith(row),
     };
   });
   const people: Person[] = peopleRes.data;
@@ -165,6 +185,12 @@ export async function decideShare(factId: string, recipientId: string, status: S
     .from("fact_audience")
     .upsert({ fact_id: factId, recipient_id: recipientId, status, decided_by: "user_confirmed", updated_at: new Date().toISOString() });
   if (error) throw new Error(`Could not save the sharing decision: ${error.message}`);
+}
+
+// replace = true: the fact from the later meeting replaces the other. false: both are current.
+export async function resolveConflict(factId: string, otherId: string, replace: boolean): Promise<void> {
+  const { error } = await supabase.rpc("resolve_fact_conflict", { p_fact_id: factId, p_other_id: otherId, p_replace: replace });
+  if (error) throw new Error(`Could not resolve the conflict: ${error.message}`);
 }
 
 export async function syncMeeting(meetingId: string): Promise<SyncResult> {

@@ -3,6 +3,7 @@ import {
   createImportKey,
   createMe,
   decideShare,
+  resolveConflict,
   deleteMyData,
   ensureSession,
   evaluateRecipient,
@@ -138,6 +139,13 @@ export default function MyWorkspace() {
     if (selectedId && syncingId === null && !evaluated.current.has(selectedId)) void evaluate(selectedId);
   }, [selectedId, syncingId, evaluate]);
 
+  async function resolve(factId: string, otherId: string, replace: boolean) {
+    await guarded(async () => {
+      await resolveConflict(factId, otherId, replace);
+      await refresh();
+    });
+  }
+
   async function decide(factId: string, recipientId: string, status: ShareStatus) {
     await guarded(async () => {
       await decideShare(factId, recipientId, status);
@@ -180,7 +188,7 @@ export default function MyWorkspace() {
   const newestFirst = [...state.meetings].reverse();
   const latest: Meeting | undefined = newestFirst[0];
   const statusOf = (m: Meeting): MeetingStatus => (m.id === syncingId ? "syncing" : m.sync_status);
-  const factContext = { facts: state.facts, meetings: state.meetings, recipients: state.recipients, suggestions: state.suggestions, busy, onDecide: decide };
+  const factContext = { facts: state.facts, meetings: state.meetings, recipients: state.recipients, suggestions: state.suggestions, busy, onDecide: decide, onResolveConflict: resolve };
   // Meeting cards review sharing for the selected recipient only, and Confirm suggestions covers
   // only that meeting's facts for that recipient.
   const recipient = composer.recipient;
@@ -209,13 +217,15 @@ export default function MyWorkspace() {
       await syncPending();
     });
   const resyncing = state.meetings.some((m) => m.needs_reprocess);
+  const conflicts = state.facts.filter((f) => f.conflicts_with.length).length;
 
   const connect = (
     <section className="card connect" aria-label="Connect">
-      <h2>Connect Granola / Wispr Flow</h2>
+      <h2>Import your meetings</h2>
       <p className="muted">
-        Only meetings in a folder named “Parsel” in Granola or Wispr Flow are imported. Their transcripts are sent to Supabase, where they are
-        stored, and to the Anthropic API, which extracts facts, drafts updates and checks messages.
+        Meetings are imported manually with a script, one JSON file per meeting (export the transcript from Granola, Wispr Flow, Tiro or any
+        other tool). There is no automatic connection to these apps. Transcripts are stored in Supabase and sent to the Anthropic API, which
+        extracts facts, drafts updates and checks messages.
       </p>
       {newKey ? (
         <>
@@ -279,6 +289,13 @@ export default function MyWorkspace() {
             <p className="notice" role="status">
               An earlier meeting was added after later ones were synced. Later meetings are re-read so the newest facts stay current. Until then,
               items marked “Re-sync pending” are left out of drafts.
+            </p>
+          )}
+
+          {conflicts > 0 && (
+            <p className="notice" role="status">
+              {conflicts} items conflict with an item from another meeting on the same topic. Open items marked “Conflict: review” to say which
+              one is current. Until then they are left out of drafts.
             </p>
           )}
 

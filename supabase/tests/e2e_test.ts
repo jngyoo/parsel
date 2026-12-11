@@ -324,7 +324,7 @@ Deno.test("My workspace: older meeting imported later, re-sync keeps decisions, 
   assertEquals(await share(db, march3.id, alex, "cleared"), null);
   const { data: queued } = await db.from("meetings").select("sync_status, needs_reprocess").eq("external_id", "w-1").single();
   assertEquals(queued, { sync_status: "pending", needs_reprocess: true }, "later meeting queued for re-read");
-  assertEquals(await draftIds(db, alex), [march10.id], "approved older fact stays out until the later meeting is re-read");
+  assertEquals(await draftIds(db, alex), [], "neither launch date is drafted until the later meeting is re-read and links them");
 
   // What the UI does next: Sync pending meetings. The re-read links March 10 to March 3.
   await syncAll(db);
