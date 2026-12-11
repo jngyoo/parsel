@@ -147,9 +147,9 @@ export async function evaluateRecipients(db: SupabaseClient, meeting: MeetingRow
     const result = await extract(meeting, people, batch, []);
     for (const r of batch) {
       for (const f of missing(r).filter((f) => !f.company_restriction)) {
-        const a = result.facts
-          .find((x) => normalizeQuote(x.quote) === normalizeQuote(f.quote))
-          ?.audience.find((x) => x.person_key === r.id);
+        // Several extracted facts from one utterance cannot be told apart: no proposal for them.
+        const matches = result.facts.filter((x) => normalizeQuote(x.quote) === normalizeQuote(f.quote));
+        const a = matches.length === 1 ? matches[0].audience.find((x) => x.person_key === r.id) : undefined;
         rows.push({
           fact_id: f.id,
           recipient_id: r.id,
