@@ -48,7 +48,6 @@ export type Fact = {
   awaiting_resync: boolean;
   // Other current facts on the same topic from other meetings, not yet resolved (public.fact_in_conflict).
   conflicts_with: string[];
-  conflict_reviewed: boolean;
 };
 
 export type Suggestion = { recipient_id: string; status: ShareStatus; reason: string };
@@ -126,7 +125,7 @@ export async function loadState(): Promise<WorkspaceState> {
     supabase
       .from("facts")
       .select(
-        "id, fact_key, label, text, speaker, spoken_at, quote, company_restriction, conflict_reviewed, source_meeting_id, supersedes_fact_id, heard_by, fact_audience(recipient_id, status, suggested_status, suggestion_reason)",
+        "id, fact_key, label, text, speaker, spoken_at, quote, company_restriction, topic, conflict_cleared_with, source_meeting_id, supersedes_fact_id, heard_by, fact_audience(recipient_id, status, suggested_status, suggestion_reason)",
       )
       .order("spoken_at"),
   ]);
@@ -141,9 +140,10 @@ export async function loadState(): Promise<WorkspaceState> {
   type AudienceRow = { recipient_id: string; status: ShareStatus; suggested_status: ShareStatus | null; suggestion_reason: string | null };
   const suggestions: Record<string, Suggestion[]> = {};
   const replaced = new Set(factsRes.data.map((f) => f.supersedes_fact_id).filter(Boolean));
-  const topic = (key: string) => key.replace(/_[0-9]+$/, "");
-  const current = factsRes.data.filter((f) => !replaced.has(f.id));
-  type TopicRow = { id: string; fact_key: string; source_meeting_id: string; conflict_reviewed: boolean };
+  // Same rule as public.fact_in_conflict.
+  type TopicRow = { id: string; fact_key: string; topic: string | null; source_meeting_id: string; conflict_cleared_with: string[] };
+  const topic = (f: TopicRow) => f.topic ?? f.fact_key;
+  const current: TopicRow[] = factsRes.data.filter((f) => !replaced.has(f.id));
   const conflictsWith = (row: TopicRow) =>
     replaced.has(row.id)
       ? []
@@ -152,8 +152,9 @@ export async function loadState(): Promise<WorkspaceState> {
             (g) =>
               g.id !== row.id &&
               g.source_meeting_id !== row.source_meeting_id &&
-              topic(g.fact_key) === topic(row.fact_key) &&
-              !(g.conflict_reviewed && row.conflict_reviewed),
+              topic(g) === topic(row) &&
+              !g.conflict_cleared_with.includes(row.id) &&
+              !row.conflict_cleared_with.includes(g.id),
           )
           .map((g) => g.id);
   const facts: Fact[] = factsRes.data.map(({ fact_audience, ...row }) => {
@@ -161,8 +162,9 @@ export async function loadState(): Promise<WorkspaceState> {
     suggestions[row.id] = rows.flatMap((a) =>
       a.suggested_status ? [{ recipient_id: a.recipient_id, status: a.suggested_status, reason: a.suggestion_reason ?? "" }] : [],
     );
+    const { topic: _topic, conflict_cleared_with: _cleared, ...fact } = row;
     return {
-      ...row,
+      ...fact,
       label: row.label ?? row.text,
       audience: Object.fromEntries(rows.map((a) => [a.recipient_id, a.status])),
       awaiting_resync: (heldAt.get(row.source_meeting_id) ?? Infinity) < resyncBefore,

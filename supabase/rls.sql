@@ -211,13 +211,6 @@ $$;
 REVOKE EXECUTE ON FUNCTION public.fact_awaits_resync(uuid) FROM public, anon;
 GRANT EXECUTE ON FUNCTION public.fact_awaits_resync(uuid) TO authenticated;
 
--- The AI's topic key without the numeric suffix added for uniqueness ("launch_date_2" -> "launch_date").
-CREATE OR REPLACE FUNCTION public.fact_topic(p_fact_key text)
-RETURNS text
-LANGUAGE sql
-IMMUTABLE
-AS $$ SELECT regexp_replace(p_fact_key, '_[0-9]+$', '') $$;
-
 -- Unresolved conflict: another current fact on the same topic from a different meeting, not linked
 -- by supersession (e.g. two launch dates). Both stay out of drafts until the user says which one
 -- replaces the other, or that both are current. Sharing approvals do not resolve it.
@@ -235,10 +228,10 @@ AS $$
       ON g.owner_id = f.owner_id
      AND g.id <> f.id
      AND g.source_meeting_id <> f.source_meeting_id
-     AND public.fact_topic(g.fact_key) = public.fact_topic(f.fact_key)
+     AND COALESCE(g.topic, g.fact_key) = COALESCE(f.topic, f.fact_key)
     WHERE f.id = p_fact_id
       AND f.owner_id = auth.uid()
-      AND NOT (f.conflict_reviewed AND g.conflict_reviewed)
+      AND NOT (g.id = ANY (f.conflict_cleared_with) OR f.id = ANY (g.conflict_cleared_with))
       AND NOT public.fact_is_superseded(f.id)
       AND NOT public.fact_is_superseded(g.id)
   );
