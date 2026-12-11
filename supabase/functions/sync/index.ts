@@ -1,88 +1,10 @@
-import { generateJson } from "../_shared/ai.ts";
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { userClient } from "../_shared/db.ts";
 import { HttpError, requireUuid, serve } from "../_shared/http.ts";
+import { evaluateRecipients, extract, type MeetingRow, type Person, RECIPIENT_BATCH } from "../_shared/ingest.ts";
 
 // The demo answer key covers only Rachel and Daniel, so demo meetings keep proposing for those two.
 const DEMO_RECIPIENT_KEYS = ["rachel", "vp"];
-
-type Audience = { person_key: string; status: "cleared" | "restricted" | "unset"; reason: string };
-type IngestFact = {
-  fact_key: string;
-  label: string;
-  supersedes_fact_key: string | null;
-  text: string;
-  speaker_label: string;
-  speaker_name: string | null;
-  timestamp: string | null;
-  quote: string;
-  company_restriction: boolean;
-  audience: Audience[];
-};
-type IngestOutput = {
-  speaker_map: { label: string; name: string | null; evidence: string }[];
-  facts: IngestFact[];
-  ignored: { timestamp: string | null; quote: string; reason: string }[];
-};
-
-const nullableString = { anyOf: [{ type: "string" }, { type: "null" }] };
-const INGEST_SCHEMA = {
-  type: "object",
-  additionalProperties: false,
-  required: ["speaker_map", "facts", "ignored"],
-  properties: {
-    speaker_map: {
-      type: "array",
-      items: {
-        type: "object",
-        additionalProperties: false,
-        required: ["label", "name", "evidence"],
-        properties: { label: { type: "string" }, name: nullableString, evidence: { type: "string" } },
-      },
-    },
-    facts: {
-      type: "array",
-      items: {
-        type: "object",
-        additionalProperties: false,
-        required: ["fact_key", "label", "supersedes_fact_key", "text", "speaker_label", "speaker_name", "timestamp", "quote", "company_restriction", "audience"],
-        properties: {
-          fact_key: { type: "string" },
-          label: { type: "string" },
-          supersedes_fact_key: nullableString,
-          text: { type: "string" },
-          speaker_label: { type: "string" },
-          speaker_name: nullableString,
-          timestamp: nullableString,
-          quote: { type: "string" },
-          company_restriction: { type: "boolean" },
-          audience: {
-            type: "array",
-            items: {
-              type: "object",
-              additionalProperties: false,
-              required: ["person_key", "status", "reason"],
-              properties: {
-                person_key: { type: "string" },
-                status: { type: "string", enum: ["cleared", "restricted", "unset"] },
-                reason: { type: "string" },
-              },
-            },
-          },
-        },
-      },
-    },
-    ignored: {
-      type: "array",
-      items: {
-        type: "object",
-        additionalProperties: false,
-        required: ["timestamp", "quote", "reason"],
-        properties: { timestamp: nullableString, quote: { type: "string" }, reason: { type: "string" } },
-      },
-    },
-  },
-};
 
 serve(async (req, body) => {
   const db = userClient(req);
@@ -108,28 +30,26 @@ serve(async (req, body) => {
   }
 });
 
-type MeetingRow = {
-  id: string;
-  source: string;
-  held_at: string;
-  attendee_ids: string[];
-  raw_transcript: string | null;
-  synced_transcript_sha256: string | null;
-};
-
 async function syncMeeting(db: SupabaseClient, meeting: MeetingRow) {
   if (!meeting.raw_transcript) throw new HttpError(422, "This meeting has no transcript. Import it again.");
 
-  const { data: people, error: peopleError } = await db.from("people").select("id, person_key, name, role, org, is_external");
+  const { data: people, error: peopleError } = await db.from("people").select("id, person_key, name, role, org, is_external, share_target");
   if (peopleError) throw peopleError;
-  const recipients = meeting.source === "demo"
+  // Attendees and people the user picked for sharing; anyone else is evaluated when selected
+  // (the suggest function). Being a recipient only gets a proposal, never access.
+  const recipients: Person[] = meeting.source === "demo"
     ? people.filter((p) => DEMO_RECIPIENT_KEYS.includes(p.person_key))
-    : people.filter((p) => p.person_key !== "me");
-  const attendees = people.filter((p) => meeting.attendee_ids.includes(p.id)).map((p) => p.name);
+    : [
+      ...people.filter((p) => p.person_key !== "me" && meeting.attendee_ids.includes(p.id)),
+      ...people.filter((p) => p.person_key !== "me" && !meeting.attendee_ids.includes(p.id) && p.share_target),
+    ];
+  // The first batch is proposed during extraction; the rest in bounded batches afterwards.
+  const firstBatch = recipients.slice(0, RECIPIENT_BATCH);
 
   // The stored facts already come from this exact transcript: return them instead of re-extracting.
   const transcriptSha256 = await sha256Hex(meeting.raw_transcript);
   if (meeting.synced_transcript_sha256 === transcriptSha256) {
+    await evaluateRecipients(db, meeting, people, recipients);
     return { status: "already_synced", facts: await currentFacts(db, meeting.id), ignored: [], speaker_map: [] };
   }
 
@@ -146,19 +66,7 @@ async function syncMeeting(db: SupabaseClient, meeting: MeetingRow) {
   if (earlierError) throw earlierError;
   const earlierIdByKey = new Map(earlierFacts.map((f) => [f.fact_key, f.id]));
 
-  // Recipients are keyed by database id (imported people have no person_key); the prompt's
-  // person_key field carries that id.
-  const result = await generateJson<IngestOutput>(
-    "ingest",
-    {
-      transcript: meeting.raw_transcript,
-      attendees,
-      recipients: recipients.map(({ id, name, role, org, is_external }) => ({ person_key: id, name, role, org, is_external })),
-      earlier_facts: earlierFacts.map(({ fact_key, label, text }) => ({ fact_key, label, text })),
-    },
-    INGEST_SCHEMA,
-    "medium",
-  );
+  const result = await extract(meeting, people, firstBatch, earlierFacts.map(({ fact_key, label, text }) => ({ fact_key, label, text })));
 
   // apply_sync matches facts by source utterance, keeps decisions on unchanged facts, versions edited
   // ones for fresh review, and stores AI proposals only as suggested_status. It runs in one transaction
@@ -173,7 +81,7 @@ async function syncMeeting(db: SupabaseClient, meeting: MeetingRow) {
     quote: fact.quote,
     company_restriction: fact.company_restriction,
     supersedes_fact_id: fact.supersedes_fact_key ? earlierIdByKey.get(fact.supersedes_fact_key) ?? null : null,
-    suggestions: recipients.map((r) => {
+    suggestions: firstBatch.map((r) => {
       const a = fact.audience.find((x) => x.person_key === r.id);
       return { recipient_id: r.id, status: a?.status ?? null, reason: a?.reason ?? null };
     }),
@@ -188,6 +96,8 @@ async function syncMeeting(db: SupabaseClient, meeting: MeetingRow) {
     if (applyError.code === "40001") throw new HttpError(409, applyError.message);
     throw applyError;
   }
+
+  await evaluateRecipients(db, meeting, people, recipients);
 
   return {
     status: (applied as { status: string }).status,

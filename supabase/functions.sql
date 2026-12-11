@@ -212,6 +212,9 @@ DECLARE
   v_added     int := 0;
   v_removed   int := 0;
   v_chain_id  uuid;
+  v_link      public.facts%ROWTYPE;
+  v_old       public.facts%ROWTYPE;
+  v_relinked  int := 0;
 BEGIN
   IF v_owner IS NULL THEN
     RAISE EXCEPTION 'Authentication required.' USING ERRCODE = '42501';
@@ -278,6 +281,39 @@ BEGIN
         LOOP
           UPDATE public.facts SET spoken_at = (v_item->>'spoken_at')::timestamptz WHERE id = v_chain_id;
         END LOOP;
+      END IF;
+
+      -- An earlier meeting imported after this one was synced: link the kept fact to the newer
+      -- predecessor the model now names. Linking only hides the predecessor; the kept fact keeps
+      -- its decisions. A replaced link is handed down (newer predecessor supersedes the older one)
+      -- so the older fact never becomes current again.
+      SELECT f.* INTO v_link
+      FROM public.facts f
+      WHERE f.id = (v_item->>'supersedes_fact_id')::uuid
+        AND f.owner_id = v_owner
+        AND f.source_meeting_id <> p_meeting_id;
+      IF FOUND AND v_link.id IS DISTINCT FROM v_match.supersedes_fact_id THEN
+        IF v_match.supersedes_fact_id IS NULL THEN
+          UPDATE public.facts SET supersedes_fact_id = v_link.id WHERE id = v_match.id;
+          v_relinked := v_relinked + 1;
+        ELSE
+          SELECT * INTO v_old FROM public.facts WHERE id = v_match.supersedes_fact_id;
+          IF v_old.source_meeting_id <> p_meeting_id AND v_link.spoken_at > v_old.spoken_at THEN
+            IF v_link.supersedes_fact_id IS NULL AND NOT EXISTS (
+              SELECT 1 FROM public.facts g
+              WHERE g.supersedes_fact_id = v_old.id AND g.id <> v_match.id AND g.owner_id = v_owner
+            ) THEN
+              UPDATE public.facts SET supersedes_fact_id = v_old.id WHERE id = v_link.id;
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM public.facts g
+              WHERE g.supersedes_fact_id = v_old.id AND g.id <> v_match.id AND g.owner_id = v_owner
+            ) THEN
+              UPDATE public.facts SET supersedes_fact_id = v_link.id WHERE id = v_match.id;
+              v_relinked := v_relinked + 1;
+            END IF;
+          END IF;
+        END IF;
       END IF;
 
       -- A newly detected company prohibition only tightens access.
@@ -371,10 +407,24 @@ BEGIN
     v_removed := v_removed + v_n;
   END LOOP;
 
-  UPDATE public.meetings SET synced_transcript_sha256 = p_transcript_sha256 WHERE id = p_meeting_id;
+  UPDATE public.meetings
+  SET synced_transcript_sha256 = p_transcript_sha256, needs_reprocess = false
+  WHERE id = p_meeting_id;
+
+  -- Current facts follow meeting chronology, not import order: new or edited facts in this meeting
+  -- may be superseded by meetings held later, so those are queued to be re-read
+  -- (sync_status comes from import.sql).
+  IF v_added + v_versioned > 0 THEN
+    UPDATE public.meetings
+    SET synced_transcript_sha256 = NULL, needs_reprocess = true, sync_status = 'pending', sync_error = NULL
+    WHERE owner_id = v_owner
+      AND held_at > v_meeting.held_at
+      AND (synced_transcript_sha256 IS NOT NULL OR needs_reprocess);
+  END IF;
 
   RETURN jsonb_build_object(
-    'status', 'synced', 'kept', v_kept, 'versioned', v_versioned, 'added', v_added, 'removed', v_removed
+    'status', 'synced', 'kept', v_kept, 'versioned', v_versioned, 'added', v_added, 'removed', v_removed,
+    'relinked', v_relinked
   );
 END;
 $$;

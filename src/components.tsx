@@ -12,6 +12,7 @@ const POLICY_EXCERPT = `CREATE POLICY facts_recipient_scope_restrictive ON publi
         AND fa.status = 'cleared')));`;
 
 const SHARE_TEXT: Record<ShareStatus, string> = { cleared: "Can know", restricted: "Private", unset: "Needs approval" };
+const RESYNC_MARKER: Marker = { kind: "hold", text: "Re-sync pending" };
 
 export function firstName(name: string | undefined) {
   return name?.split(" ")[0] ?? "";
@@ -72,6 +73,12 @@ function FactSource(props: FactContext & { fact: Fact; previous?: Fact }) {
         {fact.speaker} · {formatTime(fact.spoken_at)} · {meetingTitle(fact.source_meeting_id)}
       </p>
       <blockquote>“{fact.quote}”</blockquote>
+      {fact.awaiting_resync && (
+        <p className="source-meta">
+          An earlier meeting was added after a later one was synced. This item is left out of drafts until the later meetings are re-read, in
+          case one of them replaces it.
+        </p>
+      )}
       {previous && (
         <p className="source-meta">
           Replaces “{previous.label}” ({meetingTitle(previous.source_meeting_id)}, {formatTime(previous.spoken_at)}). The
@@ -137,7 +144,7 @@ function ChipList(props: FactContext & { items: ChipItem[]; empty: ReactNode }) 
           >
             {previous ? <ChangeLabel from={previous.label} to={fact.label} /> : fact.label}
             {markers.map((m) => (
-              <span key={m.kind} className={`marker ${m.kind}`}>
+              <span key={m.text} className={`marker ${m.kind}`}>
                 {m.text}
               </span>
             ))}
@@ -164,6 +171,7 @@ export function MeetingCard(
     onConfirmSuggestions: (() => void) | null;
     eyebrow?: string;
     syncLabel?: string;
+    sharingNote?: ReactNode;
   },
 ) {
   const { meeting } = props;
@@ -174,6 +182,7 @@ export function MeetingCard(
 
   const items: ChipItem[] = fromMeeting.map((fact) => {
     const markers: Marker[] = [];
+    if (fact.awaiting_resync) markers.push(RESYNC_MARKER);
     if (fact.company_restriction) markers.push({ kind: "private", text: "Legal hold" });
     else if (props.recipients.some((r) => (fact.audience[r.id] ?? "unset") === "unset"))
       markers.push({ kind: "hold", text: "Needs approval" });
@@ -233,6 +242,7 @@ export function MeetingCard(
               </span>
             )}
           </p>
+          {props.sharingNote && <p className="muted sharing-note">{props.sharingNote}</p>}
           <ChipList {...props} items={items} empty={null} />
           {props.onConfirmSuggestions && (
             <p className="suggest-row">
@@ -262,12 +272,22 @@ export function meetingStatusText(status: MeetingStatus) {
 }
 
 // One collapsed row for an older meeting: source, title, date, sync status and Retry when it failed.
-export function MeetingRow(props: { meeting: Meeting; status: MeetingStatus; busy: boolean; onRetry: () => void }) {
+// The title expands the meeting's full card (source transcript and sharing review).
+export function MeetingRow(props: {
+  meeting: Meeting;
+  status: MeetingStatus;
+  busy: boolean;
+  expanded: boolean;
+  onToggle: () => void;
+  onRetry: () => void;
+}) {
   const { meeting, status } = props;
   return (
     <li className="meeting-row">
+      <button className="link meeting-toggle" aria-expanded={props.expanded} onClick={props.onToggle}>
+        <span aria-hidden>{props.expanded ? "▾" : "▸"}</span> <strong>{meeting.title}</strong>
+      </button>
       <span className="muted">{SOURCE_TEXT[meeting.source]}</span>
-      <strong>{meeting.title}</strong>
       <span className="muted">{formatTime(meeting.held_at)}</span>
       <span className={`sync-status ${status}`} title={meeting.sync_error ?? undefined}>
         {status === "syncing" && <span className="spinner" aria-hidden />} {meetingStatusText(status)}
@@ -289,6 +309,8 @@ export function PersonCard(
     onSelect: () => void;
     onToggleExternal?: () => void;
     emptyText?: string;
+    // Also show facts approved for this person that they did not hear (e.g. they missed the meeting).
+    includeCleared?: boolean;
   },
 ) {
   const { person } = props;
@@ -300,11 +322,17 @@ export function PersonCard(
   const updates = props.facts.filter(
     (f) => f.supersedes_fact_id && byId.get(f.supersedes_fact_id)?.heard_by.includes(person.id) && !f.heard_by.includes(person.id),
   );
-  const known = props.facts.filter((f) => f.heard_by.includes(person.id) && !superseded.has(f.id));
+  const known = props.facts.filter(
+    (f) =>
+      !updates.includes(f) &&
+      !superseded.has(f.id) &&
+      (f.heard_by.includes(person.id) || (props.includeCleared && f.audience[person.id] === "cleared")),
+  );
   const items: ChipItem[] = [...updates, ...known].map((fact) => {
     const status = fact.audience[person.id] ?? "unset";
     const markers: Marker[] = [];
     if (updates.includes(fact)) markers.push({ kind: "new", text: "New" });
+    if (fact.awaiting_resync) markers.push(RESYNC_MARKER);
     if (fact.company_restriction) markers.push({ kind: "private", text: "Legal hold" });
     else if (status === "unset") markers.push({ kind: "hold", text: "Needs approval" });
     else if (status === "restricted") markers.push({ kind: "private", text: "Private" });

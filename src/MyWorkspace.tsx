@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   createImportKey,
   createMe,
   decideShare,
   deleteMyData,
   ensureSession,
+  evaluateRecipient,
   hasImportKey,
   loadState,
   setExternal,
@@ -14,7 +15,17 @@ import {
   type WorkspaceState,
 } from "./api";
 import { DraftButton, DraftCard, useComposer } from "./Composer";
-import { formatTime, meetingStatusText, MeetingCard, MeetingRow, pendingSuggestions, PersonCard, SOURCE_TEXT, type MeetingStatus } from "./components";
+import {
+  firstName,
+  formatTime,
+  meetingStatusText,
+  MeetingCard,
+  MeetingRow,
+  pendingSuggestions,
+  PersonCard,
+  SOURCE_TEXT,
+  type MeetingStatus,
+} from "./components";
 
 const SAVE_KEY_COMMAND = "mkdir -p -m 700 ~/.parsel && (umask 077 && pbpaste > ~/.parsel/import-token)";
 const IMPORT_COMMAND = "node scripts/import-meeting.mjs meeting.json";
@@ -29,6 +40,8 @@ export default function MyWorkspace() {
   const [newKey, setNewKey] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [evaluatingId, setEvaluatingId] = useState<string | null>(null);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
   const [sharingRevision, setSharingRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [name, setName] = useState("");
@@ -99,6 +112,21 @@ export default function MyWorkspace() {
     }
   }
 
+  // A person selected for drafting or sharing is evaluated first: the AI proposes what they may know
+  // from every synced meeting. Nothing becomes available to them until the user approves it.
+  async function selectRecipient(personId: string) {
+    composer.selectRecipient(personId);
+    setEvaluatingId(personId);
+    try {
+      await evaluateRecipient(personId);
+      await refresh();
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setEvaluatingId((id) => (id === personId ? null : id));
+    }
+  }
+
   async function decide(factId: string, recipientId: string, status: ShareStatus) {
     await guarded(async () => {
       await decideShare(factId, recipientId, status);
@@ -141,9 +169,35 @@ export default function MyWorkspace() {
   const newestFirst = [...state.meetings].reverse();
   const latest: Meeting | undefined = newestFirst[0];
   const statusOf = (m: Meeting): MeetingStatus => (m.id === syncingId ? "syncing" : m.sync_status);
-  // Confirm suggestions applies only to the facts shown on the latest meeting card.
-  const pending = pendingSuggestions(state.facts.filter((f) => f.source_meeting_id === latest?.id), state.suggestions);
   const factContext = { facts: state.facts, meetings: state.meetings, recipients: state.recipients, suggestions: state.suggestions, busy, onDecide: decide };
+  // Meeting cards review sharing for the selected recipient only, and Confirm suggestions covers
+  // only that meeting's facts for that recipient.
+  const recipient = composer.recipient;
+  const meetingContext = { ...factContext, recipients: recipient ? [recipient] : [] };
+  const sharingNote = recipient
+    ? evaluatingId === recipient.id
+      ? `Reviewing what ${firstName(recipient.name)} may know…`
+      : `Sharing shown for ${recipient.name}. Select another person below to review it for them.`
+    : undefined;
+  const confirmFor = (meetingId: string) => {
+    const pending = pendingSuggestions(
+      state.facts.filter((f) => f.source_meeting_id === meetingId),
+      state.suggestions,
+    ).filter((s) => s.recipient_id === recipient?.id);
+    return pending.length
+      ? () =>
+          guarded(async () => {
+            for (const s of pending) await decideShare(s.factId, s.recipient_id, s.status);
+            await refresh();
+          })
+      : null;
+  };
+  const retry = (meetingId: string) =>
+    guarded(async () => {
+      await syncOne(meetingId);
+      await syncPending();
+    });
+  const resyncing = state.meetings.some((m) => m.needs_reprocess);
 
   const connect = (
     <section className="card connect" aria-label="Connect">
@@ -210,10 +264,17 @@ export default function MyWorkspace() {
             connect
           )}
 
+          {resyncing && (
+            <p className="notice" role="status">
+              An earlier meeting was added after later ones were synced. Later meetings are re-read so the newest facts stay current. Until then,
+              items marked “Re-sync pending” are left out of drafts.
+            </p>
+          )}
+
           {latest && (
             <>
               <MeetingCard
-                {...factContext}
+                {...meetingContext}
                 meeting={latest}
                 people={state.people}
                 eyebrow={`Latest meeting · ${SOURCE_TEXT[latest.source]} · ${meetingStatusText(statusOf(latest))}`}
@@ -226,22 +287,46 @@ export default function MyWorkspace() {
                 }
                 source={null}
                 primary={latest.sync_status === "failed"}
-                onSync={latest.id === syncingId || latest.sync_status === "failed" ? () => guarded(() => syncOne(latest.id)) : null}
+                onSync={latest.id === syncingId || latest.sync_status === "failed" ? () => retry(latest.id) : null}
                 syncLabel="Retry"
-                onConfirmSuggestions={
-                  pending.length
-                    ? () =>
-                        guarded(async () => {
-                          for (const s of pending) await decideShare(s.factId, s.recipient_id, s.status);
-                          await refresh();
-                        })
-                    : null
-                }
+                sharingNote={sharingNote}
+                onConfirmSuggestions={confirmFor(latest.id)}
               />
               {newestFirst.length > 1 && (
                 <ul className="meeting-rows" aria-label="Earlier meetings">
                   {newestFirst.slice(1).map((m) => (
-                    <MeetingRow key={m.id} meeting={m} status={statusOf(m)} busy={busy || syncingId !== null} onRetry={() => guarded(() => syncOne(m.id))} />
+                    <Fragment key={m.id}>
+                      <MeetingRow
+                        meeting={m}
+                        status={statusOf(m)}
+                        busy={busy || syncingId !== null}
+                        expanded={m.id === expandedId}
+                        onToggle={() => setExpandedId((id) => (id === m.id ? null : m.id))}
+                        onRetry={() => retry(m.id)}
+                      />
+                      {m.id === expandedId && (
+                        <li className="meeting-expanded">
+                          <MeetingCard
+                            {...meetingContext}
+                            meeting={m}
+                            people={state.people}
+                            eyebrow={`Earlier meeting · ${SOURCE_TEXT[m.source]} · ${meetingStatusText(statusOf(m))}`}
+                            syncState={
+                              m.id === syncingId
+                                ? { status: "running" }
+                                : m.sync_status === "failed"
+                                  ? { status: "error", message: m.sync_error ?? undefined }
+                                  : { status: "idle" }
+                            }
+                            source={null}
+                            primary={false}
+                            onSync={null}
+                            sharingNote={sharingNote}
+                            onConfirmSuggestions={confirmFor(m.id)}
+                          />
+                        </li>
+                      )}
+                    </Fragment>
                   ))}
                 </ul>
               )}
@@ -256,10 +341,12 @@ export default function MyWorkspace() {
                     <PersonCard
                       key={person.id}
                       {...factContext}
+                      recipients={[person]}
                       person={person}
+                      includeCleared
                       selected={person.id === composer.recipientId}
                       usedFactIds={composer.draft?.recipient_id === person.id ? new Set(composer.draft.used_fact_ids) : new Set()}
-                      onSelect={() => composer.selectRecipient(person.id)}
+                      onSelect={() => selectRecipient(person.id)}
                       onToggleExternal={() =>
                         guarded(async () => {
                           await setExternal(person.id, !person.is_external);

@@ -49,20 +49,23 @@ function ingest(input: Input) {
 }
 
 // Imported (non-demo) meetings: every utterance is a fact keyed by its first word, so a later
-// "Launch ..." supersedes an earlier one. "private" utterances are suggested restricted.
+// "Launch ..." supersedes an earlier one (in earlier_facts). "private" utterances are suggested
+// restricted; "legal hold" utterances are company restrictions.
 function generic(input: Input, timestamp: string, speaker: string, text: string) {
   const key = `topic_${text.split(/\W+/)[0].toLowerCase()}`;
+  const company = /legal hold/i.test(text);
   return {
     fact_key: key,
     label: text.split(" ").slice(0, 4).join(" "),
-    supersedes_fact_key: input.earlier_facts.some((f: Input) => f.fact_key === key) ? key : null,
+    // Stored keys get a suffix when taken (topic_launch_2), so match the topic, return the stored key.
+    supersedes_fact_key: input.earlier_facts.findLast((f: Input) => f.fact_key === key || f.fact_key.startsWith(`${key}_`))?.fact_key ?? null,
     text,
     speaker_label: speaker,
     speaker_name: speaker,
     timestamp,
     quote: text,
-    company_restriction: false,
-    audience: input.recipients.map((r: Input) => ({ person_key: r.person_key, status: /private/i.test(text) ? "restricted" : "cleared", reason: "mock" })),
+    company_restriction: company,
+    audience: input.recipients.map((r: Input) => ({ person_key: r.person_key, status: company || /private/i.test(text) ? "restricted" : "cleared", reason: "mock" })),
   };
 }
 

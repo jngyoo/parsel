@@ -41,6 +41,9 @@ On a fresh session, the app starts before today's meeting has been synced. Rache
 2. **Create import key**, copy it, and save it with `mkdir -p -m 700 ~/.parsel && (umask 077 && pbpaste > ~/.parsel/import-token)` (readable only by you). Only its SHA-256 is stored; a new key replaces the old one.
 3. Import a meeting: `node scripts/import-meeting.mjs meeting.json`, where `meeting.json` is `{ "source": "granola" | "wispr", "external_id", "title", "held_at", "attendees": [names], "transcript" }`. Re-importing the same `external_id` prints `already imported`. Attendees are matched to your people by name (case-insensitive); unknown names become new people tagged Customer.
 4. On load, pending meetings are synced one at a time, oldest first, so a later meeting can supersede facts from an earlier one. A failed Sync shows Retry.
+5. Current facts follow meeting dates, not import order. If an older meeting is synced after later ones, the later meetings are queued and re-read against it (`meetings.needs_reprocess`). Re-reading keeps rows and decisions for unchanged utterances; edited ones become new facts that need review. Until the re-read finishes, facts from meetings before a queued meeting stay out of drafts and show “Re-sync pending”.
+6. Sync proposes sharing only for the meeting's attendees and people you already selected for sharing (`people.share_target`), at most 4 recipients per model request. Selecting anyone else (for example someone who missed the meeting) runs `suggest`, which proposes what they may know from every synced meeting. Proposals never grant access, and neither does attendance: each item reaches a draft only after you approve it for that person.
+7. Earlier meetings expand to show their transcript and their facts. Sharing review on a meeting card applies to that meeting's facts and the selected person only. Legal holds cannot be changed.
 
 Only meetings in a Granola or Wispr Flow folder named "Parsel" are meant to be imported (the export step that calls the script is not part of this repo). Transcripts are stored in Supabase and sent to the Anthropic API. **Delete all my data** removes every row you own, including the import key.
 
@@ -53,7 +56,8 @@ Browser (Vite + React, Vercel)
        └─ Edge Functions (called with the user's JWT; no service-role key)
             ├─ check  → restricted_facts_for(recipient) → Claude → verdict
             ├─ draft  → cleared_facts_for(recipient)    → Claude → draft + draft_logs row
-            └─ sync   → transcript + earlier facts       → Claude → apply_sync (one transaction; new facts start 'unset')
+            ├─ sync    → transcript + earlier facts      → Claude → apply_sync (one transaction; new facts start 'unset')
+            └─ suggest → transcript + one selected person → Claude → proposals only ('unset' rows)
 ```
 
 Permission boundaries:
@@ -76,11 +80,11 @@ Permission boundaries:
 | Path | Purpose |
 |---|---|
 | `src/` | Web app (`api.ts` data access, `App.tsx` state, `components.tsx` views) |
-| `supabase/functions/` | `check`, `draft`, `sync` and shared helpers |
+| `supabase/functions/` | `check`, `draft`, `sync`, `suggest` and shared helpers |
 | `supabase/functions/_shared/prompts/*.md` | System prompts (source). `scripts/build-prompts.mjs` embeds them into `prompts.generated.ts` because Edge Functions cannot read bundled Markdown |
 | `data/schema.sql`, `data/seed_demo.sql` | Tables and the demo seed function |
 | `supabase/rls.sql`, `supabase/functions.sql` | Policies, triggers, `cleared_facts_for`, `restricted_facts_for` |
-| `supabase/import.sql` | My workspace: meeting source and sync status, import keys, `import_meeting`, `delete_my_data` |
+| `supabase/import.sql` | My workspace: meeting source and sync status, `people.share_target`, import keys, `import_meeting`, `delete_my_data` |
 | `supabase/rls_test.sql` | 16-check RLS and import suite |
 | `scripts/import-meeting.mjs` | Imports one meeting JSON into My workspace (Node 24, no dependencies) |
 | `supabase/sync_test.sql` | Supersession and `apply_sync` suite (deterministic, no model) |
@@ -100,7 +104,7 @@ Backend setup on a new Supabase project:
 1. Run in the SQL editor, in order: `data/schema.sql`, `data/seed_demo.sql`, `supabase/rls.sql`, `supabase/functions.sql`, `supabase/import.sql`. The files are re-runnable on an existing project and keep existing data.
 2. Enable anonymous sign-ins (Authentication → Sign In / Providers).
 3. Add the Edge Function secret `ANTHROPIC_API_KEY`.
-4. After editing a prompt, run `node scripts/build-prompts.mjs`, then deploy `check`, `draft` and `sync`.
+4. Deploy the Edge Functions `check`, `draft`, `sync` and `suggest`. After editing a prompt, run `node scripts/build-prompts.mjs` and deploy them again.
 
 Environment variables (browser, public): `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`. Server secret: `ANTHROPIC_API_KEY` (Edge Functions only). Model: `claude-opus-5-5` with server-side refusal fallback.
 

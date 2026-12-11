@@ -188,6 +188,29 @@ $$;
 REVOKE EXECUTE ON FUNCTION public.fact_is_superseded(uuid) FROM public, anon;
 GRANT EXECUTE ON FUNCTION public.fact_is_superseded(uuid) TO authenticated;
 
+-- A later meeting waiting to be re-read may supersede this fact (an earlier meeting was imported
+-- after it was synced), so the fact stays out of drafts until that re-sync finishes.
+CREATE OR REPLACE FUNCTION public.fact_awaits_resync(p_fact_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.facts f
+    JOIN public.meetings m ON m.id = f.source_meeting_id
+    JOIN public.meetings later
+      ON later.owner_id = m.owner_id AND later.needs_reprocess AND later.held_at > m.held_at
+    WHERE f.id = p_fact_id
+      AND f.owner_id = auth.uid()
+  );
+$$;
+
+REVOKE EXECUTE ON FUNCTION public.fact_awaits_resync(uuid) FROM public, anon;
+GRANT EXECUTE ON FUNCTION public.fact_awaits_resync(uuid) TO authenticated;
+
 DROP POLICY IF EXISTS facts_recipient_scope_restrictive ON public.facts;
 
 CREATE POLICY facts_recipient_scope_restrictive
@@ -200,6 +223,7 @@ CREATE POLICY facts_recipient_scope_restrictive
     OR (
       company_restriction = false
       AND NOT public.fact_is_superseded(facts.id)
+      AND NOT public.fact_awaits_resync(facts.id)
       AND EXISTS (
         SELECT 1
         FROM public.fact_audience fa

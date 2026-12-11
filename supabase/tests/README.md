@@ -1,6 +1,6 @@
 # Edge Function end-to-end tests
 
-`e2e_test.ts` calls the real `check`, `draft` and `sync` functions on a local Supabase stack. Model calls go to `mock_anthropic.ts`, which returns deterministic output and logs every model input, so the tests can compare the exact model input with `draft_logs` and the API response. They do not measure model quality. The My workspace test runs `scripts/import-meeting.mjs`, so `node` (24) must be on `PATH`.
+`e2e_test.ts` calls the real `check`, `draft`, `sync` and `suggest` functions on a local Supabase stack. Model calls go to `mock_anthropic.ts`, which returns deterministic output and logs every model input, so the tests can compare the exact model input with `draft_logs` and the API response. They do not measure model quality. The My workspace test runs `scripts/import-meeting.mjs`, so `node` (24) must be on `PATH`.
 
 ```bash
 supabase start                                   # anonymous sign-ins enabled in config
