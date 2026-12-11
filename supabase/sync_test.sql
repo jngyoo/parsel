@@ -24,7 +24,7 @@ DECLARE
   v_results jsonb := '[]'::jsonb; v_row jsonb; v_new_id_untimed uuid;
   v_ma uuid; v_mb uuid; v_mz uuid; v_ta text; v_tb text; v_tz text;
   v_march3 uuid; v_march7 uuid; v_march10 uuid; v_budget uuid; v_hold uuid; v_mb_extract jsonb; v_my uuid;
-  v_cp uuid; v_cm uuid; v_k1 uuid; v_k2 uuid; v_f1 uuid; v_f2 uuid; v_g1 uuid; v_g2 uuid; v_conf text; v_m1 uuid; v_m2 uuid; v_m3 uuid; v_t1 uuid; v_t2 uuid; v_t3 uuid; v_sx uuid; v_sa uuid; v_sc uuid; v_a uuid; v_a2 uuid; v_x uuid; v_tcm text := '[00:00:10] Alex: Budget is 12K.';
+  v_cp uuid; v_cm uuid; v_k1 uuid; v_k2 uuid; v_f1 uuid; v_f2 uuid; v_g1 uuid; v_g2 uuid; v_conf text; v_m1 uuid; v_m2 uuid; v_m3 uuid; v_t1 uuid; v_t2 uuid; v_t3 uuid; v_sx uuid; v_sa uuid; v_sc uuid; v_cap_x uuid; v_cap_a uuid; v_cap_c uuid; v_raised boolean := false; v_a uuid; v_a2 uuid; v_x uuid; v_tcm text := '[00:00:10] Alex: Budget is 12K.';
 BEGIN
   EXECUTE 'SET LOCAL ROLE authenticated';
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_user2, 'role', 'authenticated')::text, true);
@@ -477,7 +477,20 @@ BEGIN
   INSERT INTO public.facts (fact_key, topic, label, text, source_meeting_id, speaker, spoken_at, quote, supersedes_fact_id) VALUES
     ('tg_seats_3', 'tg_seats', 'Seats 30', 'Seats 30.', v_m3, 'A', '2026-12-27T01:00:20Z', 'Seats 30.', v_sx) RETURNING id INTO v_sc;
   PERFORM public.resolve_fact_conflict(v_sa, v_sc, true);
-  IF v_conf <> 'conflicts after clearing 1-2 and 1-3: false/true/true'
+  -- Placing a fact under another fact from its own meeting would look like a transcript edit: refused.
+  INSERT INTO public.facts (fact_key, topic, label, text, source_meeting_id, speaker, spoken_at, quote) VALUES
+    ('tg_cap', 'tg_cap', 'Cap 1', 'Cap 1.', v_m1, 'A', '2026-12-25T01:00:30Z', 'Cap 1.') RETURNING id INTO v_cap_x;
+  INSERT INTO public.facts (fact_key, topic, label, text, source_meeting_id, speaker, spoken_at, quote) VALUES
+    ('tg_cap_2', 'tg_cap', 'Cap 2', 'Cap 2.', v_m1, 'A', '2026-12-25T01:00:40Z', 'Cap 2.') RETURNING id INTO v_cap_a;
+  INSERT INTO public.facts (fact_key, topic, label, text, source_meeting_id, speaker, spoken_at, quote, supersedes_fact_id) VALUES
+    ('tg_cap_3', 'tg_cap', 'Cap 3', 'Cap 3.', v_m3, 'A', '2026-12-27T01:00:30Z', 'Cap 3.', v_cap_x) RETURNING id INTO v_cap_c;
+  BEGIN
+    PERFORM public.resolve_fact_conflict(v_cap_a, v_cap_c, true);
+  EXCEPTION WHEN invalid_parameter_value THEN
+    v_raised := true;
+  END;
+  v_conf := v_conf || '; same-meeting link refused: ' || v_raised;
+  IF v_conf <> 'conflicts after clearing 1-2 and 1-3: false/true/true; same-meeting link refused: true'
      OR (SELECT supersedes_fact_id FROM public.facts WHERE id = v_sc) IS DISTINCT FROM v_sa
      OR (SELECT supersedes_fact_id FROM public.facts WHERE id = v_sa) IS DISTINCT FROM v_sx
      OR public.fact_in_conflict(v_sc) THEN

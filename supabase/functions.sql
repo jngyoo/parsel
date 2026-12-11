@@ -501,6 +501,11 @@ BEGIN
     EXIT WHEN v_below.id IS NULL OR v_below.spoken_at <= v_older.spoken_at;
     v_above := v_below;
   END LOOP;
+  -- A link within one meeting means a transcript edit to apply_sync; never create one here.
+  IF v_above.source_meeting_id = v_older.source_meeting_id OR v_below.source_meeting_id = v_older.source_meeting_id THEN
+    RAISE EXCEPTION 'This item cannot be placed in that history automatically. Mark both as current, or edit a transcript and sync again.'
+      USING ERRCODE = '22023';
+  END IF;
   IF v_below.id IS NOT NULL AND v_older.supersedes_fact_id IS NOT NULL THEN
     RAISE EXCEPTION 'Both items already replace earlier items. Mark both as current, or edit a transcript and sync again.'
       USING ERRCODE = '22023';
