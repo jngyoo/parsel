@@ -198,10 +198,11 @@ export async function createImportKey(): Promise<string> {
 export async function setExternal(personId: string, isExternal: boolean): Promise<void> {
   const { error } = await supabase.from("people").update({ is_external: isExternal }).eq("id", personId);
   if (error) throw new Error(`Could not update the person: ${error.message}`);
-  // Open suggestions were made for the old classification.
+  // Undecided rows were proposed for the old classification. Removing them marks the person as not
+  // evaluated, so the next evaluation proposes again; decisions and company holds stay.
   const { error: clearError } = await supabase
     .from("fact_audience")
-    .update({ suggested_status: null, suggestion_reason: null })
+    .delete()
     .eq("recipient_id", personId)
     .eq("status", "unset");
   if (clearError) throw new Error(`Could not clear outdated suggestions: ${clearError.message}`);

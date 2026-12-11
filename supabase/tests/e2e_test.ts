@@ -347,6 +347,11 @@ Deno.test("My workspace: older meeting imported later, re-sync keeps decisions, 
   assert(patRows!.every((r) => r.status === (r.fact_id === hold.id ? "restricted" : "unset")));
   assertEquals(patRows!.find((r) => r.fact_id === march10.id)!.suggested_status, "cleared");
   assertEquals(await draftIds(db, pat), [], "a proposal is not an approval");
+  // A Customer/Your team switch drops undecided rows (as setExternal does); evaluating again re-proposes.
+  await db.from("fact_audience").delete().eq("recipient_id", pat).eq("status", "unset");
+  await call(db, "suggest", { recipient_id: pat });
+  const { data: again } = await db.from("fact_audience").select("suggested_status").eq("recipient_id", pat).eq("fact_id", march10.id).single();
+  assertEquals(again!.suggested_status, "cleared");
   assertEquals(await share(db, march10.id, pat, "cleared"), null);
   assertEquals(await draftIds(db, pat), [march10.id]);
   assertEquals((await call(db, "check", { recipient_id: pat, body: "Our floor is 40K." })).body.verdict, "hold", "not reviewed for Pat");

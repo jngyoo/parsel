@@ -46,6 +46,7 @@ export default function MyWorkspace() {
   const [busy, setBusy] = useState(false);
   const [name, setName] = useState("");
   const syncLoop = useRef(false);
+  const evaluated = useRef(new Set<string>());
   const composer = useComposer(state?.recipients ?? NO_RECIPIENTS, sharingRevision);
 
   const refresh = useCallback(async () => {
@@ -112,20 +113,30 @@ export default function MyWorkspace() {
     }
   }
 
-  // A person selected for drafting or sharing is evaluated first: the AI proposes what they may know
-  // from every synced meeting. Nothing becomes available to them until the user approves it.
-  async function selectRecipient(personId: string) {
-    composer.selectRecipient(personId);
-    setEvaluatingId(personId);
-    try {
-      await evaluateRecipient(personId);
-      await refresh();
-    } catch (err) {
-      setError(message(err));
-    } finally {
-      setEvaluatingId((id) => (id === personId ? null : id));
-    }
-  }
+  // The person selected for drafting or sharing (also the default selection) is evaluated once per
+  // page load, outside a running Sync: the AI proposes what they may know from every synced meeting.
+  // Nothing becomes available to them until the user approves it.
+  const evaluate = useCallback(
+    async (personId: string) => {
+      evaluated.current.add(personId);
+      setEvaluatingId(personId);
+      try {
+        await evaluateRecipient(personId);
+        await refresh();
+      } catch (err) {
+        evaluated.current.delete(personId);
+        setError(message(err));
+      } finally {
+        setEvaluatingId((id) => (id === personId ? null : id));
+      }
+    },
+    [refresh],
+  );
+
+  const selectedId = composer.recipientId;
+  useEffect(() => {
+    if (selectedId && syncingId === null && !evaluated.current.has(selectedId)) void evaluate(selectedId);
+  }, [selectedId, syncingId, evaluate]);
 
   async function decide(factId: string, recipientId: string, status: ShareStatus) {
     await guarded(async () => {
@@ -346,11 +357,13 @@ export default function MyWorkspace() {
                       includeCleared
                       selected={person.id === composer.recipientId}
                       usedFactIds={composer.draft?.recipient_id === person.id ? new Set(composer.draft.used_fact_ids) : new Set()}
-                      onSelect={() => selectRecipient(person.id)}
+                      onSelect={() => composer.selectRecipient(person.id)}
                       onToggleExternal={() =>
                         guarded(async () => {
                           await setExternal(person.id, !person.is_external);
+                          evaluated.current.delete(person.id);
                           await refresh();
+                          if (person.id === composer.recipientId) await evaluate(person.id);
                         })
                       }
                       emptyText={`Nothing remembered with ${person.name} yet.`}
