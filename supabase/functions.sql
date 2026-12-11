@@ -450,3 +450,45 @@ $$;
 
 REVOKE EXECUTE ON FUNCTION public.apply_sync(uuid, text, jsonb) FROM public, anon;
 GRANT EXECUTE ON FUNCTION public.apply_sync(uuid, text, jsonb) TO authenticated;
+
+-- ----------------------------------------------------------------------------
+-- resolve_fact_conflict(p_fact_id, p_other_id, p_replace)
+-- Resolves a fact_in_conflict pair. p_replace = true: the fact from the later meeting replaces the
+-- other (a supersession link; the replacement still needs its own sharing approval).
+-- p_replace = false: both are current; both are marked reviewed.
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.resolve_fact_conflict(p_fact_id uuid, p_other_id uuid, p_replace boolean)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public
+AS $$
+DECLARE
+  v_newer public.facts%ROWTYPE;
+  v_older public.facts%ROWTYPE;
+BEGIN
+  SELECT f.* INTO v_newer
+  FROM public.facts f JOIN public.meetings m ON m.id = f.source_meeting_id
+  WHERE f.id IN (p_fact_id, p_other_id) AND f.owner_id = auth.uid()
+  ORDER BY m.held_at DESC, f.spoken_at DESC
+  LIMIT 1;
+  SELECT f.* INTO v_older
+  FROM public.facts f
+  WHERE f.id IN (p_fact_id, p_other_id) AND f.id <> v_newer.id AND f.owner_id = auth.uid();
+  IF v_newer.id IS NULL OR v_older.id IS NULL THEN
+    RAISE EXCEPTION 'Fact not found. Reload the page.' USING ERRCODE = '22023';
+  END IF;
+
+  IF NOT p_replace THEN
+    UPDATE public.facts SET conflict_reviewed = true WHERE id IN (v_newer.id, v_older.id);
+  ELSIF v_newer.supersedes_fact_id IS NULL THEN
+    UPDATE public.facts SET supersedes_fact_id = v_older.id WHERE id = v_newer.id;
+  ELSE
+    RAISE EXCEPTION '"%" already replaces another item. Mark both as current or edit the transcript and sync again.', v_newer.label
+      USING ERRCODE = '22023';
+  END IF;
+END;
+$$;
+
+REVOKE EXECUTE ON FUNCTION public.resolve_fact_conflict(uuid, uuid, boolean) FROM public, anon;
+GRANT EXECUTE ON FUNCTION public.resolve_fact_conflict(uuid, uuid, boolean) TO authenticated;

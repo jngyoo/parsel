@@ -37,15 +37,44 @@ On a fresh session, the app starts before today's meeting has been synced. Rache
 
 `?workspace=mine` runs the same memory, sharing, draft and check flow on your own meetings. It uses a separate anonymous session (storage key `parsel-mine`), so it never shares data with the demo, and it never loads the demo seed.
 
-1. Enter your name as it appears in your meetings.
-2. **Create import key**, copy it, and save it with `mkdir -p -m 700 ~/.parsel && (umask 077 && pbpaste > ~/.parsel/import-token)` (readable only by you). Only its SHA-256 is stored; a new key replaces the old one.
-3. Import a meeting: `node scripts/import-meeting.mjs meeting.json`, where `meeting.json` is `{ "source": "granola" | "wispr", "external_id", "title", "held_at", "attendees": [names], "transcript" }`. Re-importing the same `external_id` prints `already imported`. Attendees are matched to your people by name (case-insensitive); unknown names become new people tagged Customer.
-4. On load, pending meetings are synced one at a time, oldest first, so a later meeting can supersede facts from an earlier one. A failed Sync shows Retry.
-5. Current facts follow meeting dates, not import order. If an older meeting is synced after later ones, the later meetings are queued and re-read against it (`meetings.needs_reprocess`). Re-reading keeps rows and decisions for unchanged utterances; edited ones become new facts that need review. Until the re-read finishes, facts from meetings before a queued meeting stay out of drafts and show “Re-sync pending”.
-6. Sync proposes sharing only for the meeting's attendees and people you already selected for sharing (`people.share_target`), at most 4 recipients per model request. Selecting anyone else (for example someone who missed the meeting) runs `suggest`, which proposes what they may know from every synced meeting. Proposals never grant access, and neither does attendance: each item reaches a draft only after you approve it for that person.
-7. Earlier meetings expand to show their transcript and their facts. Sharing review on a meeting card applies to that meeting's facts and the selected person only. Legal holds cannot be changed.
+### Import your own transcripts
 
-Only meetings in a Granola or Wispr Flow folder named "Parsel" are meant to be imported (the export step that calls the script is not part of this repo). Transcripts are stored in Supabase and sent to the Anthropic API. **Delete all my data** removes every row you own, including the import key.
+Import is manual: one JSON file per meeting, sent with a script. There is no automatic Granola, Wispr Flow or Tiro integration; export or copy the transcript from any of them (or anything else) into the file below.
+
+```json
+{
+  "source": "manual",
+  "external_id": "2026-03-02-acme-kickoff",
+  "title": "Acme kickoff",
+  "held_at": "2026-03-02T10:00:00+09:00",
+  "attendees": ["Your Name", "Alex Kim"],
+  "transcript": "[00:00:10] Alex Kim: Launch is March 3.\n[00:01:05] Your Name: The pilot budget is 50K, keep that internal."
+}
+```
+
+- `source`: `"granola"`, `"wispr"` or `"manual"` (a label only).
+- `external_id`: any unique ID for the meeting. Importing the same ID again prints `already imported` and changes nothing.
+- `held_at`: ISO 8601 date-time with a timezone. Meeting dates, not import order, decide which facts are current.
+- `attendees`: names, matched to your people case-insensitively. New names become new people (tagged Customer). Include your own name as you entered it.
+- `transcript`: plain text, up to 300,000 characters. One utterance per line as `[hh:mm:ss] Speaker: text` gives the best results.
+
+Steps (Node 24, from a clone of this repo):
+
+1. Open the app with `?workspace=mine` and enter your name as it appears in your meetings.
+2. **Create import key**, copy it, and save it with `mkdir -p -m 700 ~/.parsel && (umask 077 && pbpaste > ~/.parsel/import-token)` (on Linux use `xclip -o -selection clipboard` instead of `pbpaste`). Only its SHA-256 is stored; a new key replaces the old one.
+3. `node scripts/import-meeting.mjs first.json` and `node scripts/import-meeting.mjs second.json` (any order).
+4. Reload the page. Pending meetings are synced automatically, oldest first; a failed Sync shows Retry.
+5. Pick the person you are writing to. Open each item, check the AI suggestion, and choose **Can know** or **Keep private** (or **Confirm suggestions** for the meeting shown). Nothing reaches a draft before you approve it for that person.
+6. Resolve any item marked **Conflict: review**, then click **Draft update for …** and **Check before sending**.
+
+### How Sync decides what is current
+
+1. Current facts follow meeting dates, not import order. If an older meeting is synced after later ones, the later meetings are queued and re-read against it (`meetings.needs_reprocess`). Re-reading keeps rows and decisions for unchanged utterances; edited ones become new facts that need review. Until the re-read finishes, facts from meetings before a queued meeting stay out of drafts and show “Re-sync pending”.
+2. Two facts on the same topic from different meetings that the model did not link (for example two launch dates) are a conflict: both stay out of drafts and show “Conflict: review” until you choose which one replaces the other, or that both are current. Sharing approvals do not resolve a conflict.
+3. Sync proposes sharing only for the meeting's attendees and people you already selected for sharing (`people.share_target`), at most 4 recipients per model request. Selecting anyone else (for example someone who missed the meeting) runs `suggest`, which proposes what they may know from every synced meeting. Proposals never grant access, and neither does attendance: each item reaches a draft only after you approve it for that person.
+4. Earlier meetings expand to show their transcript and their facts. Sharing review on a meeting card applies to that meeting's facts and the selected person only. Legal holds cannot be changed.
+
+Transcripts are stored in Supabase and sent to the Anthropic API. **Delete all my data** removes every row you own, including the import key.
 
 ## Architecture
 
