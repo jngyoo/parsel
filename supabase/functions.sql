@@ -294,14 +294,30 @@ BEGIN
       WHERE f.id = (v_item->>'supersedes_fact_id')::uuid
         AND f.owner_id = v_owner
         AND f.source_meeting_id <> p_meeting_id;
-      IF FOUND AND v_link.id IS DISTINCT FROM v_match.supersedes_fact_id THEN
+      -- Never link to a descendant of the kept fact (a cycle the trigger would reject).
+      IF FOUND AND v_link.id IS DISTINCT FROM v_match.supersedes_fact_id AND NOT EXISTS (
+        WITH RECURSIVE anc(id, depth) AS (
+          SELECT v_link.supersedes_fact_id, 1
+          UNION ALL
+          SELECT f.supersedes_fact_id, a.depth + 1 FROM public.facts f JOIN anc a ON f.id = a.id WHERE a.depth < 100
+        )
+        SELECT 1 FROM anc WHERE anc.id = v_match.id
+      ) THEN
         IF v_match.supersedes_fact_id IS NULL THEN
           UPDATE public.facts SET supersedes_fact_id = v_link.id WHERE id = v_match.id;
           v_relinked := v_relinked + 1;
         ELSE
           SELECT * INTO v_old FROM public.facts WHERE id = v_match.supersedes_fact_id;
           -- >=: an edited version of the old target shares its time.
-          IF v_old.source_meeting_id <> p_meeting_id AND v_link.spoken_at >= v_old.spoken_at THEN
+          -- A named fact that the current predecessor already replaces is older: keep the link.
+          IF v_old.source_meeting_id <> p_meeting_id AND v_link.spoken_at >= v_old.spoken_at AND NOT EXISTS (
+            WITH RECURSIVE anc(id, depth) AS (
+              SELECT v_old.supersedes_fact_id, 1
+              UNION ALL
+              SELECT f.supersedes_fact_id, a.depth + 1 FROM public.facts f JOIN anc a ON f.id = a.id WHERE a.depth < 100
+            )
+            SELECT 1 FROM anc WHERE anc.id = v_link.id
+          ) THEN
             IF v_link.supersedes_fact_id IS NULL AND NOT EXISTS (
               SELECT 1 FROM public.facts g
               WHERE g.supersedes_fact_id = v_old.id AND g.id <> v_match.id AND g.owner_id = v_owner
