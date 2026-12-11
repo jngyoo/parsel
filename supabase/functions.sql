@@ -204,6 +204,7 @@ DECLARE
   v_target    uuid;
   v_new_id    uuid;
   v_base_key  text;
+  v_topic     text;
   v_key       text;
   v_n         int;
   v_touched   uuid[] := '{}';
@@ -366,6 +367,7 @@ BEGIN
     IF v_found THEN
       v_target := v_match.id;
       v_base_key := v_match.fact_key;
+      v_topic := COALESCE(v_match.topic, v_match.fact_key);
       v_versioned := v_versioned + 1;
     ELSE
       -- Only an earlier meeting's fact may be superseded by a new fact.
@@ -375,6 +377,7 @@ BEGIN
         AND f.owner_id = v_owner
         AND f.source_meeting_id <> p_meeting_id;
       v_base_key := COALESCE(NULLIF(v_item->>'fact_key', ''), 'fact');
+      v_topic := v_base_key;
       v_added := v_added + 1;
     END IF;
 
@@ -386,10 +389,10 @@ BEGIN
     END LOOP;
 
     INSERT INTO public.facts (
-      owner_id, fact_key, label, text, source_meeting_id, speaker, spoken_at, quote,
+      owner_id, fact_key, topic, label, text, source_meeting_id, speaker, spoken_at, quote,
       company_restriction, heard_by, supersedes_fact_id
     ) VALUES (
-      v_owner, v_key, v_item->>'label', v_item->>'text', p_meeting_id, v_item->>'speaker',
+      v_owner, v_key, v_topic, v_item->>'label', v_item->>'text', p_meeting_id, v_item->>'speaker',
       COALESCE((v_item->>'spoken_at')::timestamptz, v_meeting.held_at), v_quote, v_company, v_meeting.attendee_ids, v_target
     )
     RETURNING id INTO v_new_id;
@@ -454,8 +457,8 @@ GRANT EXECUTE ON FUNCTION public.apply_sync(uuid, text, jsonb) TO authenticated;
 -- ----------------------------------------------------------------------------
 -- resolve_fact_conflict(p_fact_id, p_other_id, p_replace)
 -- Resolves a fact_in_conflict pair. p_replace = true: the fact from the later meeting replaces the
--- other (a supersession link; the replacement still needs its own sharing approval).
--- p_replace = false: both are current; both are marked reviewed.
+-- other, which is inserted into its supersession chain (the replacement still needs its own
+-- sharing approval). p_replace = false: this pair is current together.
 -- ----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.resolve_fact_conflict(p_fact_id uuid, p_other_id uuid, p_replace boolean)
 RETURNS void
@@ -466,11 +469,14 @@ AS $$
 DECLARE
   v_newer public.facts%ROWTYPE;
   v_older public.facts%ROWTYPE;
+  v_above public.facts%ROWTYPE;
+  v_below public.facts%ROWTYPE;
 BEGIN
+  -- Same order as the UI: meeting date, then utterance time, then id.
   SELECT f.* INTO v_newer
   FROM public.facts f JOIN public.meetings m ON m.id = f.source_meeting_id
   WHERE f.id IN (p_fact_id, p_other_id) AND f.owner_id = auth.uid()
-  ORDER BY m.held_at DESC, f.spoken_at DESC
+  ORDER BY m.held_at DESC, f.spoken_at DESC, f.id DESC
   LIMIT 1;
   SELECT f.* INTO v_older
   FROM public.facts f
@@ -480,13 +486,29 @@ BEGIN
   END IF;
 
   IF NOT p_replace THEN
-    UPDATE public.facts SET conflict_reviewed = true WHERE id IN (v_newer.id, v_older.id);
-  ELSIF v_newer.supersedes_fact_id IS NULL THEN
-    UPDATE public.facts SET supersedes_fact_id = v_older.id WHERE id = v_newer.id;
-  ELSE
-    RAISE EXCEPTION '"%" already replaces another item. Mark both as current or edit the transcript and sync again.', v_newer.label
+    UPDATE public.facts SET conflict_cleared_with = array_append(conflict_cleared_with, v_older.id)
+    WHERE id = v_newer.id AND NOT (v_older.id = ANY (conflict_cleared_with));
+    UPDATE public.facts SET conflict_cleared_with = array_append(conflict_cleared_with, v_newer.id)
+    WHERE id = v_older.id AND NOT (v_newer.id = ANY (conflict_cleared_with));
+    RETURN;
+  END IF;
+
+  -- Insert the older fact into the newer fact's chain, below every version said after it.
+  v_above := v_newer;
+  LOOP
+    v_below := NULL;
+    SELECT * INTO v_below FROM public.facts WHERE id = v_above.supersedes_fact_id;
+    EXIT WHEN v_below.id IS NULL OR v_below.spoken_at <= v_older.spoken_at;
+    v_above := v_below;
+  END LOOP;
+  IF v_below.id IS NOT NULL AND v_older.supersedes_fact_id IS NOT NULL THEN
+    RAISE EXCEPTION 'Both items already replace earlier items. Mark both as current, or edit a transcript and sync again.'
       USING ERRCODE = '22023';
   END IF;
+  IF v_below.id IS NOT NULL THEN
+    UPDATE public.facts SET supersedes_fact_id = v_below.id WHERE id = v_older.id;
+  END IF;
+  UPDATE public.facts SET supersedes_fact_id = v_older.id WHERE id = v_above.id;
 END;
 $$;
 

@@ -84,7 +84,11 @@ function FactSource(props: FactContext & { fact: Fact; previous?: Fact }) {
       {fact.conflicts_with.map((id) => {
         const other = props.facts.find((f) => f.id === id);
         if (!other) return null;
-        const [older, newer] = Date.parse(other.spoken_at) < Date.parse(fact.spoken_at) ? [other, fact] : [fact, other];
+        // Same order as public.resolve_fact_conflict: meeting date, then utterance time, then id.
+        const order = (f: Fact) => [Date.parse(props.meetings.find((m) => m.id === f.source_meeting_id)?.held_at ?? ""), Date.parse(f.spoken_at)];
+        const [a, b] = [order(fact), order(other)];
+        const factIsNewer = a[0] !== b[0] ? a[0] > b[0] : a[1] !== b[1] ? a[1] > b[1] : fact.id > other.id;
+        const [older, newer] = factIsNewer ? [other, fact] : [fact, other];
         return (
           <div key={id} className="conflict">
             <p className="source-meta">

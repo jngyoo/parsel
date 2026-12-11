@@ -24,7 +24,7 @@ DECLARE
   v_results jsonb := '[]'::jsonb; v_row jsonb; v_new_id_untimed uuid;
   v_ma uuid; v_mb uuid; v_mz uuid; v_ta text; v_tb text; v_tz text;
   v_march3 uuid; v_march7 uuid; v_march10 uuid; v_budget uuid; v_hold uuid; v_mb_extract jsonb; v_my uuid;
-  v_cp uuid; v_cm uuid; v_k1 uuid; v_k2 uuid; v_f1 uuid; v_f2 uuid; v_g1 uuid; v_g2 uuid; v_conf text; v_a uuid; v_a2 uuid; v_x uuid; v_tcm text := '[00:00:10] Alex: Budget is 12K.';
+  v_cp uuid; v_cm uuid; v_k1 uuid; v_k2 uuid; v_f1 uuid; v_f2 uuid; v_g1 uuid; v_g2 uuid; v_conf text; v_m1 uuid; v_m2 uuid; v_m3 uuid; v_t1 uuid; v_t2 uuid; v_t3 uuid; v_sx uuid; v_sa uuid; v_sc uuid; v_a uuid; v_a2 uuid; v_x uuid; v_tcm text := '[00:00:10] Alex: Budget is 12K.';
 BEGIN
   EXECUTE 'SET LOCAL ROLE authenticated';
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_user2, 'role', 'authenticated')::text, true);
@@ -452,6 +452,40 @@ BEGIN
   v_results := v_results || jsonb_build_object('test_no', 20, 'check_name', 'Unlinked same-topic facts conflict until resolved',
     'expected', 'approved but unresolved: 0 drafted; April 8 replaces April 1; both regions current: Seoul, April 8, Tokyo',
     'actual', v_conf || '; after: ' || array_length(v_ids_after, 1) || ' drafted');
+
+  -- #21 "Both are current" clears one pair only; replacing inserts into an existing chain.
+  INSERT INTO public.meetings (title, held_at, source, external_id, raw_transcript)
+  VALUES ('Tier 1', '2026-12-25T01:00:00Z', 'manual', 'tg-1', 'x') RETURNING id INTO v_m1;
+  INSERT INTO public.meetings (title, held_at, source, external_id, raw_transcript)
+  VALUES ('Tier 2', '2026-12-26T01:00:00Z', 'manual', 'tg-2', 'x') RETURNING id INTO v_m2;
+  INSERT INTO public.meetings (title, held_at, source, external_id, raw_transcript)
+  VALUES ('Tier 3', '2026-12-27T01:00:00Z', 'manual', 'tg-3', 'x') RETURNING id INTO v_m3;
+  INSERT INTO public.facts (fact_key, topic, label, text, source_meeting_id, speaker, spoken_at, quote) VALUES
+    ('tg_tier', 'tg_tier', 'Gold', 'Gold.', v_m1, 'A', '2026-12-25T01:00:10Z', 'Gold.') RETURNING id INTO v_t1;
+  INSERT INTO public.facts (fact_key, topic, label, text, source_meeting_id, speaker, spoken_at, quote) VALUES
+    ('tg_tier_2', 'tg_tier', 'Silver', 'Silver.', v_m2, 'A', '2026-12-26T01:00:10Z', 'Silver.') RETURNING id INTO v_t2;
+  INSERT INTO public.facts (fact_key, topic, label, text, source_meeting_id, speaker, spoken_at, quote) VALUES
+    ('tg_tier_3', 'tg_tier', 'Bronze', 'Bronze.', v_m3, 'A', '2026-12-27T01:00:10Z', 'Bronze.') RETURNING id INTO v_t3;
+  PERFORM public.resolve_fact_conflict(v_t1, v_t2, false);
+  PERFORM public.resolve_fact_conflict(v_t3, v_t1, false);
+  v_conf := 'conflicts after clearing 1-2 and 1-3: ' || public.fact_in_conflict(v_t1) || '/' || public.fact_in_conflict(v_t2) || '/' || public.fact_in_conflict(v_t3);
+  -- Seats: the model linked the Dec 27 value to Dec 25 but not the Dec 26 one.
+  INSERT INTO public.facts (fact_key, topic, label, text, source_meeting_id, speaker, spoken_at, quote) VALUES
+    ('tg_seats', 'tg_seats', 'Seats 10', 'Seats 10.', v_m1, 'A', '2026-12-25T01:00:20Z', 'Seats 10.') RETURNING id INTO v_sx;
+  INSERT INTO public.facts (fact_key, topic, label, text, source_meeting_id, speaker, spoken_at, quote) VALUES
+    ('tg_seats_2', 'tg_seats', 'Seats 20', 'Seats 20.', v_m2, 'A', '2026-12-26T01:00:20Z', 'Seats 20.') RETURNING id INTO v_sa;
+  INSERT INTO public.facts (fact_key, topic, label, text, source_meeting_id, speaker, spoken_at, quote, supersedes_fact_id) VALUES
+    ('tg_seats_3', 'tg_seats', 'Seats 30', 'Seats 30.', v_m3, 'A', '2026-12-27T01:00:20Z', 'Seats 30.', v_sx) RETURNING id INTO v_sc;
+  PERFORM public.resolve_fact_conflict(v_sa, v_sc, true);
+  IF v_conf <> 'conflicts after clearing 1-2 and 1-3: false/true/true'
+     OR (SELECT supersedes_fact_id FROM public.facts WHERE id = v_sc) IS DISTINCT FROM v_sa
+     OR (SELECT supersedes_fact_id FROM public.facts WHERE id = v_sa) IS DISTINCT FROM v_sx
+     OR public.fact_in_conflict(v_sc) THEN
+    RAISE EXCEPTION '[Test 21 FAILED] %', v_conf;
+  END IF;
+  v_results := v_results || jsonb_build_object('test_no', 21, 'check_name', 'Conflict resolution is per pair and keeps chains',
+    'expected', 'Silver/Bronze still conflict; Seats 30 -> Seats 20 -> Seats 10',
+    'actual', v_conf || '; chain ok');
 
   -- #10 Another user cannot Sync into, or read, this user's meeting.
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_user2, 'role', 'authenticated')::text, true);
