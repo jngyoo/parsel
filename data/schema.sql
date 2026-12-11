@@ -41,6 +41,9 @@ CREATE TABLE IF NOT EXISTS public.meetings (
 
 -- SHA-256 of the raw_transcript the stored facts were last extracted from; lets Sync skip unchanged input.
 ALTER TABLE public.meetings ADD COLUMN IF NOT EXISTS synced_transcript_sha256 text;
+-- Set when an earlier meeting gained facts after this one was synced: this meeting must be re-read
+-- against that history, and facts from meetings before it stay out of drafts until then.
+ALTER TABLE public.meetings ADD COLUMN IF NOT EXISTS needs_reprocess boolean NOT NULL DEFAULT false;
 
 CREATE INDEX IF NOT EXISTS meetings_owner_id_idx
   ON public.meetings (owner_id);
@@ -68,6 +71,11 @@ CREATE TABLE IF NOT EXISTS public.facts (
 -- (e.g. a new go-live date); the earlier row is kept as history.
 ALTER TABLE public.facts ADD COLUMN IF NOT EXISTS label text;
 ALTER TABLE public.facts ADD COLUMN IF NOT EXISTS supersedes_fact_id uuid REFERENCES public.facts(id) ON DELETE SET NULL;
+-- topic: the AI's fact_key before a uniqueness suffix was added (NULL on older rows: fact_key is used).
+-- conflict_cleared_with: facts on the same topic the user confirmed are current alongside this one
+-- (see fact_in_conflict).
+ALTER TABLE public.facts ADD COLUMN IF NOT EXISTS topic text;
+ALTER TABLE public.facts ADD COLUMN IF NOT EXISTS conflict_cleared_with uuid[] NOT NULL DEFAULT '{}';
 
 CREATE INDEX IF NOT EXISTS facts_supersedes_fact_id_idx
   ON public.facts (supersedes_fact_id)

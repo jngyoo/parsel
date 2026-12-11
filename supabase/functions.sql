@@ -204,6 +204,7 @@ DECLARE
   v_target    uuid;
   v_new_id    uuid;
   v_base_key  text;
+  v_topic     text;
   v_key       text;
   v_n         int;
   v_touched   uuid[] := '{}';
@@ -212,6 +213,9 @@ DECLARE
   v_added     int := 0;
   v_removed   int := 0;
   v_chain_id  uuid;
+  v_link      public.facts%ROWTYPE;
+  v_old       public.facts%ROWTYPE;
+  v_relinked  int := 0;
 BEGIN
   IF v_owner IS NULL THEN
     RAISE EXCEPTION 'Authentication required.' USING ERRCODE = '42501';
@@ -243,7 +247,9 @@ BEGIN
     WHERE f.owner_id = v_owner
       AND f.source_meeting_id = p_meeting_id
       AND NOT (f.id = ANY (v_touched))
-      AND NOT public.fact_is_superseded(f.id)
+      -- Older versions within this meeting are history; a fact replaced by a later meeting is
+      -- still this meeting's fact and keeps its row when that meeting is re-read.
+      AND NOT EXISTS (SELECT 1 FROM public.facts g WHERE g.supersedes_fact_id = f.id AND g.source_meeting_id = p_meeting_id)
       AND public.normalize_quote(f.quote) = public.normalize_quote(v_quote)
     ORDER BY f.spoken_at, f.fact_key
     LIMIT 1;
@@ -280,6 +286,56 @@ BEGIN
         END LOOP;
       END IF;
 
+      -- An earlier meeting imported after this one was synced: link the kept fact to the newer
+      -- predecessor the model now names. Linking only hides the predecessor; the kept fact keeps
+      -- its decisions. A replaced link is handed down (newer predecessor supersedes the older one)
+      -- so the older fact never becomes current again.
+      SELECT f.* INTO v_link
+      FROM public.facts f
+      WHERE f.id = (v_item->>'supersedes_fact_id')::uuid
+        AND f.owner_id = v_owner
+        AND f.source_meeting_id <> p_meeting_id;
+      -- Never link to a descendant of the kept fact (a cycle the trigger would reject).
+      IF FOUND AND v_link.id IS DISTINCT FROM v_match.supersedes_fact_id AND NOT EXISTS (
+        WITH RECURSIVE anc(id, depth) AS (
+          SELECT v_link.supersedes_fact_id, 1
+          UNION ALL
+          SELECT f.supersedes_fact_id, a.depth + 1 FROM public.facts f JOIN anc a ON f.id = a.id WHERE a.depth < 100
+        )
+        SELECT 1 FROM anc WHERE anc.id = v_match.id
+      ) THEN
+        IF v_match.supersedes_fact_id IS NULL THEN
+          UPDATE public.facts SET supersedes_fact_id = v_link.id WHERE id = v_match.id;
+          v_relinked := v_relinked + 1;
+        ELSE
+          SELECT * INTO v_old FROM public.facts WHERE id = v_match.supersedes_fact_id;
+          -- >=: an edited version of the old target shares its time.
+          -- A named fact that the current predecessor already replaces is older: keep the link.
+          IF v_old.source_meeting_id <> p_meeting_id AND v_link.spoken_at >= v_old.spoken_at AND NOT EXISTS (
+            WITH RECURSIVE anc(id, depth) AS (
+              SELECT v_old.supersedes_fact_id, 1
+              UNION ALL
+              SELECT f.supersedes_fact_id, a.depth + 1 FROM public.facts f JOIN anc a ON f.id = a.id WHERE a.depth < 100
+            )
+            SELECT 1 FROM anc WHERE anc.id = v_link.id
+          ) THEN
+            IF v_link.supersedes_fact_id IS NULL AND NOT EXISTS (
+              SELECT 1 FROM public.facts g
+              WHERE g.supersedes_fact_id = v_old.id AND g.id <> v_match.id AND g.owner_id = v_owner
+            ) THEN
+              UPDATE public.facts SET supersedes_fact_id = v_old.id WHERE id = v_link.id;
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM public.facts g
+              WHERE g.supersedes_fact_id = v_old.id AND g.id <> v_match.id AND g.owner_id = v_owner
+            ) THEN
+              UPDATE public.facts SET supersedes_fact_id = v_link.id WHERE id = v_match.id;
+              v_relinked := v_relinked + 1;
+            END IF;
+          END IF;
+        END IF;
+      END IF;
+
       -- A newly detected company prohibition only tightens access.
       IF v_company AND NOT v_match.company_restriction THEN
         UPDATE public.fact_audience
@@ -296,7 +352,7 @@ BEGIN
     WHERE f.owner_id = v_owner
       AND f.source_meeting_id = p_meeting_id
       AND NOT (f.id = ANY (v_touched))
-      AND NOT public.fact_is_superseded(f.id)
+      AND NOT EXISTS (SELECT 1 FROM public.facts g WHERE g.supersedes_fact_id = f.id AND g.source_meeting_id = p_meeting_id)
       AND f.spoken_at = COALESCE((v_item->>'spoken_at')::timestamptz, v_meeting.held_at)
       -- A fact whose quote is still extracted is matched by quote, even if its timestamp moved.
       AND NOT EXISTS (
@@ -311,6 +367,7 @@ BEGIN
     IF v_found THEN
       v_target := v_match.id;
       v_base_key := v_match.fact_key;
+      v_topic := COALESCE(v_match.topic, v_match.fact_key);
       v_versioned := v_versioned + 1;
     ELSE
       -- Only an earlier meeting's fact may be superseded by a new fact.
@@ -320,6 +377,7 @@ BEGIN
         AND f.owner_id = v_owner
         AND f.source_meeting_id <> p_meeting_id;
       v_base_key := COALESCE(NULLIF(v_item->>'fact_key', ''), 'fact');
+      v_topic := v_base_key;
       v_added := v_added + 1;
     END IF;
 
@@ -331,10 +389,10 @@ BEGIN
     END LOOP;
 
     INSERT INTO public.facts (
-      owner_id, fact_key, label, text, source_meeting_id, speaker, spoken_at, quote,
+      owner_id, fact_key, topic, label, text, source_meeting_id, speaker, spoken_at, quote,
       company_restriction, heard_by, supersedes_fact_id
     ) VALUES (
-      v_owner, v_key, v_item->>'label', v_item->>'text', p_meeting_id, v_item->>'speaker',
+      v_owner, v_key, v_topic, v_item->>'label', v_item->>'text', p_meeting_id, v_item->>'speaker',
       COALESCE((v_item->>'spoken_at')::timestamptz, v_meeting.held_at), v_quote, v_company, v_meeting.attendee_ids, v_target
     )
     RETURNING id INTO v_new_id;
@@ -371,13 +429,93 @@ BEGIN
     v_removed := v_removed + v_n;
   END LOOP;
 
-  UPDATE public.meetings SET synced_transcript_sha256 = p_transcript_sha256 WHERE id = p_meeting_id;
+  UPDATE public.meetings
+  SET synced_transcript_sha256 = p_transcript_sha256, needs_reprocess = false
+  WHERE id = p_meeting_id;
+
+  -- Current facts follow meeting chronology, not import order: new or edited facts in this meeting
+  -- may be superseded by meetings held later, so those are queued to be re-read
+  -- (sync_status comes from import.sql).
+  IF v_added + v_versioned > 0 THEN
+    UPDATE public.meetings
+    SET synced_transcript_sha256 = NULL, needs_reprocess = true, sync_status = 'pending', sync_error = NULL
+    WHERE owner_id = v_owner
+      AND held_at > v_meeting.held_at
+      AND (synced_transcript_sha256 IS NOT NULL OR needs_reprocess);
+  END IF;
 
   RETURN jsonb_build_object(
-    'status', 'synced', 'kept', v_kept, 'versioned', v_versioned, 'added', v_added, 'removed', v_removed
+    'status', 'synced', 'kept', v_kept, 'versioned', v_versioned, 'added', v_added, 'removed', v_removed,
+    'relinked', v_relinked
   );
 END;
 $$;
 
 REVOKE EXECUTE ON FUNCTION public.apply_sync(uuid, text, jsonb) FROM public, anon;
 GRANT EXECUTE ON FUNCTION public.apply_sync(uuid, text, jsonb) TO authenticated;
+
+-- ----------------------------------------------------------------------------
+-- resolve_fact_conflict(p_fact_id, p_other_id, p_replace)
+-- Resolves a fact_in_conflict pair. p_replace = true: the fact from the later meeting replaces the
+-- other, which is inserted into its supersession chain (the replacement still needs its own
+-- sharing approval). p_replace = false: this pair is current together.
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.resolve_fact_conflict(p_fact_id uuid, p_other_id uuid, p_replace boolean)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public
+AS $$
+DECLARE
+  v_newer public.facts%ROWTYPE;
+  v_older public.facts%ROWTYPE;
+  v_above public.facts%ROWTYPE;
+  v_below public.facts%ROWTYPE;
+BEGIN
+  -- Same order as the UI: meeting date, then utterance time, then id.
+  SELECT f.* INTO v_newer
+  FROM public.facts f JOIN public.meetings m ON m.id = f.source_meeting_id
+  WHERE f.id IN (p_fact_id, p_other_id) AND f.owner_id = auth.uid()
+  ORDER BY m.held_at DESC, f.spoken_at DESC, f.id DESC
+  LIMIT 1;
+  SELECT f.* INTO v_older
+  FROM public.facts f
+  WHERE f.id IN (p_fact_id, p_other_id) AND f.id <> v_newer.id AND f.owner_id = auth.uid();
+  IF v_newer.id IS NULL OR v_older.id IS NULL THEN
+    RAISE EXCEPTION 'Fact not found. Reload the page.' USING ERRCODE = '22023';
+  END IF;
+
+  IF NOT p_replace THEN
+    UPDATE public.facts SET conflict_cleared_with = array_append(conflict_cleared_with, v_older.id)
+    WHERE id = v_newer.id AND NOT (v_older.id = ANY (conflict_cleared_with));
+    UPDATE public.facts SET conflict_cleared_with = array_append(conflict_cleared_with, v_newer.id)
+    WHERE id = v_older.id AND NOT (v_newer.id = ANY (conflict_cleared_with));
+    RETURN;
+  END IF;
+
+  -- Insert the older fact into the newer fact's chain, below every version said after it.
+  v_above := v_newer;
+  LOOP
+    v_below := NULL;
+    SELECT * INTO v_below FROM public.facts WHERE id = v_above.supersedes_fact_id;
+    EXIT WHEN v_below.id IS NULL OR v_below.spoken_at <= v_older.spoken_at;
+    v_above := v_below;
+  END LOOP;
+  -- A link within one meeting means a transcript edit to apply_sync; never create one here.
+  IF v_above.source_meeting_id = v_older.source_meeting_id OR v_below.source_meeting_id = v_older.source_meeting_id THEN
+    RAISE EXCEPTION 'This item cannot be placed in that history automatically. Mark both as current, or edit a transcript and sync again.'
+      USING ERRCODE = '22023';
+  END IF;
+  IF v_below.id IS NOT NULL AND v_older.supersedes_fact_id IS NOT NULL THEN
+    RAISE EXCEPTION 'Both items already replace earlier items. Mark both as current, or edit a transcript and sync again.'
+      USING ERRCODE = '22023';
+  END IF;
+  IF v_below.id IS NOT NULL THEN
+    UPDATE public.facts SET supersedes_fact_id = v_below.id WHERE id = v_older.id;
+  END IF;
+  UPDATE public.facts SET supersedes_fact_id = v_older.id WHERE id = v_above.id;
+END;
+$$;
+
+REVOKE EXECUTE ON FUNCTION public.resolve_fact_conflict(uuid, uuid, boolean) FROM public, anon;
+GRANT EXECUTE ON FUNCTION public.resolve_fact_conflict(uuid, uuid, boolean) TO authenticated;

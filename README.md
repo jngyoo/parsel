@@ -33,6 +33,49 @@ For a quick walkthrough, choose **Skip: load prepared result**. The app explicit
 
 On a fresh session, the app starts before today's meeting has been synced. Rachel's existing memories come from the earlier customer call. Live Sync adds new facts and sharing proposals; prepared mode loads the fixture directly.
 
+## My workspace
+
+`?workspace=mine` runs the same memory, sharing, draft and check flow on your own meetings. It uses a separate anonymous session (storage key `parsel-mine`), so it never shares data with the demo, and it never loads the demo seed.
+
+### Import your own transcripts
+
+Import is manual: one JSON file per meeting, sent with a script. There is no automatic Granola, Wispr Flow or Tiro integration; export or copy the transcript from any of them (or anything else) into the file below.
+
+```json
+{
+  "source": "manual",
+  "external_id": "2026-03-02-acme-kickoff",
+  "title": "Acme kickoff",
+  "held_at": "2026-03-02T10:00:00+09:00",
+  "attendees": ["Your Name", "Alex Kim"],
+  "transcript": "[00:00:10] Alex Kim: Launch is March 3.\n[00:01:05] Your Name: The pilot budget is 50K, keep that internal."
+}
+```
+
+- `source`: `"granola"`, `"wispr"` or `"manual"` (a label only).
+- `external_id`: any unique ID for the meeting. Importing the same ID again prints `already imported` and changes nothing.
+- `held_at`: ISO 8601 date-time with a timezone. Meeting dates, not import order, decide which facts are current.
+- `attendees`: names, matched to your people case-insensitively. New names become new people (tagged Customer). Include your own name as you entered it.
+- `transcript`: plain text, up to 300,000 characters. One utterance per line as `[hh:mm:ss] Speaker: text` gives the best results.
+
+Steps (Node 24, from a clone of this repo):
+
+1. Open the app with `?workspace=mine` and enter your name as it appears in your meetings.
+2. **Create import key**, copy it, and save it with `mkdir -p -m 700 ~/.parsel && (umask 077 && pbpaste > ~/.parsel/import-token)` (on Linux use `xclip -o -selection clipboard` instead of `pbpaste`). Only its SHA-256 is stored; a new key replaces the old one.
+3. `node scripts/import-meeting.mjs first.json` and `node scripts/import-meeting.mjs second.json` (any order).
+4. Reload the page. Pending meetings are synced automatically, oldest first; a failed Sync shows Retry.
+5. Pick the person you are writing to. Open each item, check the AI suggestion, and choose **Can know** or **Keep private** (or **Confirm suggestions** for the meeting shown). Nothing reaches a draft before you approve it for that person.
+6. Resolve any item marked **Conflict: review**, then click **Draft update for …** and **Check before sending**.
+
+### How Sync decides what is current
+
+1. Current facts follow meeting dates, not import order. If an older meeting is synced after later ones, the later meetings are queued and re-read against it (`meetings.needs_reprocess`). Re-reading keeps rows and decisions for unchanged utterances; edited ones become new facts that need review. Until the re-read finishes, facts from meetings before a queued meeting stay out of drafts and show “Re-sync pending”.
+2. Two facts on the same topic from different meetings that the model did not link (for example two launch dates) are a conflict: both stay out of drafts and show “Conflict: review” until you choose which one replaces the other, or that both are current. Sharing approvals do not resolve a conflict.
+3. Sync proposes sharing only for the meeting's attendees and people you already selected for sharing (`people.share_target`), at most 4 recipients per model request. Selecting anyone else (for example someone who missed the meeting) runs `suggest`, which proposes what they may know from every synced meeting. Proposals never grant access, and neither does attendance: each item reaches a draft only after you approve it for that person.
+4. Earlier meetings expand to show their transcript and their facts. Sharing review on a meeting card applies to that meeting's facts and the selected person only. Legal holds cannot be changed.
+
+Transcripts are stored in Supabase and sent to the Anthropic API. **Delete all my data** removes every row you own, including the import key.
+
 ## Architecture
 
 ```
@@ -42,7 +85,8 @@ Browser (Vite + React, Vercel)
        └─ Edge Functions (called with the user's JWT; no service-role key)
             ├─ check  → restricted_facts_for(recipient) → Claude → verdict
             ├─ draft  → cleared_facts_for(recipient)    → Claude → draft + draft_logs row
-            └─ sync   → transcript + earlier facts       → Claude → apply_sync (one transaction; new facts start 'unset')
+            ├─ sync    → transcript + earlier facts      → Claude → apply_sync (one transaction; new facts start 'unset')
+            └─ suggest → transcript + one selected person → Claude → proposals only ('unset' rows)
 ```
 
 Permission boundaries:
@@ -65,11 +109,13 @@ Permission boundaries:
 | Path | Purpose |
 |---|---|
 | `src/` | Web app (`api.ts` data access, `App.tsx` state, `components.tsx` views) |
-| `supabase/functions/` | `check`, `draft`, `sync` and shared helpers |
+| `supabase/functions/` | `check`, `draft`, `sync`, `suggest` and shared helpers |
 | `supabase/functions/_shared/prompts/*.md` | System prompts (source). `scripts/build-prompts.mjs` embeds them into `prompts.generated.ts` because Edge Functions cannot read bundled Markdown |
 | `data/schema.sql`, `data/seed_demo.sql` | Tables and the demo seed function |
 | `supabase/rls.sql`, `supabase/functions.sql` | Policies, triggers, `cleared_facts_for`, `restricted_facts_for` |
-| `supabase/rls_test.sql` | 12-check RLS suite |
+| `supabase/import.sql` | My workspace: meeting source and sync status, `people.share_target`, import keys, `import_meeting`, `delete_my_data` |
+| `supabase/rls_test.sql` | 16-check RLS and import suite |
+| `scripts/import-meeting.mjs` | Imports one meeting JSON into My workspace (Node 24, no dependencies) |
 | `supabase/sync_test.sql` | Supersession and `apply_sync` suite (deterministic, no model) |
 | `supabase/tests/` | Edge Function end-to-end tests against a local stack with a mock model (see its README) |
 | `answer_key.md` | Expected outputs for the demo scenario |
@@ -84,10 +130,10 @@ npm run dev
 
 Backend setup on a new Supabase project:
 
-1. Run in the SQL editor, in order: `data/schema.sql`, `data/seed_demo.sql`, `supabase/rls.sql`, `supabase/functions.sql`. The files are re-runnable on an existing project and keep existing data.
+1. Run in the SQL editor, in order: `data/schema.sql`, `data/seed_demo.sql`, `supabase/rls.sql`, `supabase/functions.sql`, `supabase/import.sql`. The files are re-runnable on an existing project and keep existing data.
 2. Enable anonymous sign-ins (Authentication → Sign In / Providers).
 3. Add the Edge Function secret `ANTHROPIC_API_KEY`.
-4. After editing a prompt, run `node scripts/build-prompts.mjs`, then deploy `check`, `draft` and `sync`.
+4. Deploy the Edge Functions `check`, `draft`, `sync` and `suggest`. After editing a prompt, run `node scripts/build-prompts.mjs` and deploy them again.
 
 Environment variables (browser, public): `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`. Server secret: `ANTHROPIC_API_KEY` (Edge Functions only). Model: `claude-opus-5-5` with server-side refusal fallback.
 
@@ -114,7 +160,7 @@ Not yet verified: the reworded and 25%-variant cases in `answer_key.md` §8–9,
 ## Known limitations
 
 - The check is an AI judgement. It can miss or over-flag paraphrases; repeated-run stability is only verified for the cases above.
-- The UI reads Sync suggestions, and whether today's facts came from AI or the prepared seed, from the browser (localStorage). Suggestions are also stored in `fact_audience.suggested_status`, which the UI does not read yet.
+- AI sharing suggestions are read from `fact_audience.suggested_status`. Whether the demo's facts came from AI or the prepared seed is kept in the browser (localStorage).
 - The supersede link and chip labels come from the AI on a live Sync; a wrong or missing link shows as two separate chips.
 - Anonymous sign-ins are rate-limited per IP by Supabase; a crowded venue network may hit the limit.
 - Demo data is fictional. No email is sent.

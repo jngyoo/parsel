@@ -1,7 +1,7 @@
 -- ============================================================================
 -- Parsel supersession & Sync persistence suite (`sync_test.sql`)
 --
--- How to run: after schema.sql -> seed_demo.sql -> rls.sql -> functions.sql,
+-- How to run: after schema.sql -> seed_demo.sql -> rls.sql -> functions.sql -> import.sql,
 -- run this file in the Supabase SQL Editor (or psql as a superuser).
 -- Checks run as `authenticated` with real RLS. apply_sync receives a hand-built
 -- extraction, so these checks are deterministic and do not call the model.
@@ -22,6 +22,9 @@ DECLARE
   v_keys text[]; v_status text; v_by text; v_sugg text; v_cnt int; v_ids_before uuid[]; v_ids_after uuid[];
   v_extract jsonb; v_res jsonb; v_sha text; v_new_discount uuid; v_err text;
   v_results jsonb := '[]'::jsonb; v_row jsonb; v_new_id_untimed uuid;
+  v_ma uuid; v_mb uuid; v_mz uuid; v_ta text; v_tb text; v_tz text;
+  v_march3 uuid; v_march7 uuid; v_march10 uuid; v_budget uuid; v_hold uuid; v_mb_extract jsonb; v_my uuid;
+  v_cp uuid; v_cm uuid; v_k1 uuid; v_k2 uuid; v_f1 uuid; v_f2 uuid; v_g1 uuid; v_g2 uuid; v_conf text; v_m1 uuid; v_m2 uuid; v_m3 uuid; v_t1 uuid; v_t2 uuid; v_t3 uuid; v_sx uuid; v_sa uuid; v_sc uuid; v_cap_x uuid; v_cap_a uuid; v_cap_c uuid; v_raised boolean := false; v_a uuid; v_a2 uuid; v_x uuid; v_tcm text := '[00:00:10] Alex: Budget is 12K.';
 BEGIN
   EXECUTE 'SET LOCAL ROLE authenticated';
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_user2, 'role', 'authenticated')::text, true);
@@ -271,6 +274,231 @@ BEGIN
   END IF;
   v_results := v_results || jsonb_build_object('test_no', 9, 'check_name', 'Clear legal hold after Sync',
     'expected', 'rejected', 'actual', v_err);
+
+  -- #16 Older meeting imported after a later one was synced: chronology, not import order.
+  v_tb := E'[00:00:10] Alex: Launch moves to March 10.\n[00:00:20] Alex: Budget is 50K.\n[00:00:30] Legal: Legal hold on pricing.';
+  INSERT INTO public.meetings (title, held_at, source, external_id, raw_transcript)
+  VALUES ('Follow-up', '2026-12-20T01:00:00Z', 'granola', 'bf-b', v_tb) RETURNING id INTO v_mb;
+  v_mb_extract := jsonb_build_array(
+    jsonb_build_object('fact_key', 'bf_launch', 'label', 'Launch March 10', 'text', 'Launch is March 10.', 'speaker', 'Alex',
+      'spoken_at', '2026-12-20T01:00:10Z', 'quote', 'Launch moves to March 10.', 'company_restriction', false,
+      'supersedes_fact_id', NULL, 'suggestions', jsonb_build_array(jsonb_build_object('recipient_id', v_rachel, 'status', 'cleared', 'reason', 't'))),
+    jsonb_build_object('fact_key', 'bf_budget', 'label', 'Budget', 'text', 'Budget is 50K.', 'speaker', 'Alex',
+      'spoken_at', '2026-12-20T01:00:20Z', 'quote', 'Budget is 50K.', 'company_restriction', false,
+      'supersedes_fact_id', NULL, 'suggestions', jsonb_build_array(jsonb_build_object('recipient_id', v_rachel, 'status', 'cleared', 'reason', 't'))),
+    jsonb_build_object('fact_key', 'bf_hold', 'label', 'Legal hold', 'text', 'Pricing is under legal hold.', 'speaker', 'Legal',
+      'spoken_at', '2026-12-20T01:00:30Z', 'quote', 'Legal hold on pricing.', 'company_restriction', true,
+      'supersedes_fact_id', NULL, 'suggestions', jsonb_build_array(jsonb_build_object('recipient_id', v_rachel, 'status', 'restricted', 'reason', 't'))));
+  PERFORM public.apply_sync(v_mb, encode(sha256(convert_to(v_tb, 'UTF8')), 'hex'), v_mb_extract);
+  SELECT id INTO v_march10 FROM public.facts WHERE quote = 'Launch moves to March 10.';
+  SELECT id INTO v_budget FROM public.facts WHERE quote = 'Budget is 50K.';
+  SELECT id INTO v_hold FROM public.facts WHERE quote = 'Legal hold on pricing.';
+  UPDATE public.fact_audience SET status = 'cleared', decided_by = 'user_confirmed' WHERE fact_id = v_march10 AND recipient_id = v_rachel;
+  UPDATE public.fact_audience SET status = 'restricted', decided_by = 'user_confirmed' WHERE fact_id = v_budget AND recipient_id = v_rachel;
+
+  v_ta := '[00:00:10] Alex: Launch is March 3.';
+  INSERT INTO public.meetings (title, held_at, source, external_id, raw_transcript)
+  VALUES ('Kickoff', '2026-12-15T01:00:00Z', 'wispr', 'bf-a', v_ta) RETURNING id INTO v_ma;
+  PERFORM public.apply_sync(v_ma, encode(sha256(convert_to(v_ta, 'UTF8')), 'hex'), jsonb_build_array(
+    jsonb_build_object('fact_key', 'bf_launch', 'label', 'Launch March 3', 'text', 'Launch is March 3.', 'speaker', 'Alex',
+      'spoken_at', '2026-12-15T01:00:10Z', 'quote', 'Launch is March 3.', 'company_restriction', false,
+      'supersedes_fact_id', NULL, 'suggestions', '[]'::jsonb)));
+  SELECT id INTO v_march3 FROM public.facts WHERE quote = 'Launch is March 3.';
+  -- Even an approved older fact stays out of drafts while the later meeting is waiting to be re-read,
+  -- and the approved March 10 too: the two launch dates conflict until they are linked.
+  INSERT INTO public.fact_audience (fact_id, recipient_id, status, decided_by) VALUES (v_march3, v_rachel, 'cleared', 'user_confirmed');
+  SELECT array_agg(id) INTO v_ids_before FROM public.cleared_facts_for(v_rachel) WHERE id IN (v_march3, v_march10);
+  SELECT sync_status || '/' || needs_reprocess || '/' || (synced_transcript_sha256 IS NULL) INTO v_status FROM public.meetings WHERE id = v_mb;
+  IF v_status <> 'pending/true/true' OR v_ids_before IS NOT NULL THEN
+    RAISE EXCEPTION '[Test 16 FAILED] later meeting=% drafted=%', v_status, v_ids_before;
+  END IF;
+
+  -- Re-read of the later meeting: same utterances, now linked to the older fact.
+  v_mb_extract := jsonb_set(v_mb_extract, '{0,supersedes_fact_id}', to_jsonb(v_march3));
+  v_res := public.apply_sync(v_mb, encode(sha256(convert_to(v_tb, 'UTF8')), 'hex'), v_mb_extract);
+  SELECT array_agg(id) INTO v_ids_after FROM public.cleared_facts_for(v_rachel) WHERE id IN (v_march3, v_march10);
+  SELECT string_agg(fa.status || '/' || fa.decided_by, ',' ORDER BY f.spoken_at) INTO v_by
+  FROM public.fact_audience fa JOIN public.facts f ON f.id = fa.fact_id
+  WHERE fa.recipient_id = v_rachel AND f.source_meeting_id = v_mb;
+  IF (v_res->>'kept')::int <> 3 OR (v_res->>'relinked')::int <> 1
+     OR (SELECT supersedes_fact_id FROM public.facts WHERE id = v_march10) IS DISTINCT FROM v_march3
+     OR (SELECT needs_reprocess FROM public.meetings WHERE id = v_mb)
+     OR v_by <> 'cleared/user_confirmed,restricted/user_confirmed,restricted/company'
+     OR v_ids_after IS DISTINCT FROM ARRAY[v_march10] THEN
+    RAISE EXCEPTION '[Test 16 FAILED] % decisions=% drafted=%', v_res, v_by, v_ids_after;
+  END IF;
+  v_results := v_results || jsonb_build_object('test_no', 16, 'check_name', 'Older meeting synced after a later one',
+    'expected', 'later meeting queued; neither conflicting launch date drafted; re-read keeps 3 rows and decisions, links March 10 -> March 3',
+    'actual', 'queued=' || v_status || '; drafted before=' || COALESCE(v_ids_before::text, 'none') || '; ' || v_res::text || '; ' || v_by);
+
+  -- #17 A meeting between them, not linked by the model: re-read hands the old link down so
+  --     March 3 never becomes current again.
+  v_tz := '[00:00:10] Alex: Launch is March 7.';
+  INSERT INTO public.meetings (title, held_at, source, external_id, raw_transcript)
+  VALUES ('Mid check-in', '2026-12-17T01:00:00Z', 'granola', 'bf-z', v_tz) RETURNING id INTO v_mz;
+  PERFORM public.apply_sync(v_mz, encode(sha256(convert_to(v_tz, 'UTF8')), 'hex'), jsonb_build_array(
+    jsonb_build_object('fact_key', 'bf_launch', 'label', 'Launch March 7', 'text', 'Launch is March 7.', 'speaker', 'Alex',
+      'spoken_at', '2026-12-17T01:00:10Z', 'quote', 'Launch is March 7.', 'company_restriction', false,
+      'supersedes_fact_id', NULL, 'suggestions', '[]'::jsonb)));
+  SELECT id INTO v_march7 FROM public.facts WHERE quote = 'Launch is March 7.';
+  v_mb_extract := jsonb_set(v_mb_extract, '{0,supersedes_fact_id}', to_jsonb(v_march7));
+  v_res := public.apply_sync(v_mb, encode(sha256(convert_to(v_tb, 'UTF8')), 'hex'), v_mb_extract);
+  IF (SELECT supersedes_fact_id FROM public.facts WHERE id = v_march10) IS DISTINCT FROM v_march7
+     OR (SELECT supersedes_fact_id FROM public.facts WHERE id = v_march7) IS DISTINCT FROM v_march3
+     OR (SELECT status FROM public.fact_audience WHERE fact_id = v_march10 AND recipient_id = v_rachel) <> 'cleared' THEN
+    RAISE EXCEPTION '[Test 17 FAILED] %', v_res;
+  END IF;
+  v_results := v_results || jsonb_build_object('test_no', 17, 'check_name', 'Unlinked middle meeting, later meeting re-read',
+    'expected', 'March 10 -> March 7 -> March 3; March 10 still cleared',
+    'actual', v_res::text);
+
+  -- #18 An even older meeting queues all three; re-reading the middle meeting keeps its fact
+  --     (already replaced by the newest meeting) instead of copying it as a new current fact.
+  INSERT INTO public.meetings (title, held_at, source, external_id, raw_transcript)
+  VALUES ('Intro', '2026-12-12T01:00:00Z', 'granola', 'bf-y', '[00:00:10] Alex: Pilot is in Seoul.') RETURNING id INTO v_my;
+  PERFORM public.apply_sync(v_my, encode(sha256(convert_to('[00:00:10] Alex: Pilot is in Seoul.', 'UTF8')), 'hex'), jsonb_build_array(
+    jsonb_build_object('fact_key', 'bf_pilot', 'label', 'Pilot', 'text', 'Pilot is in Seoul.', 'speaker', 'Alex',
+      'spoken_at', '2026-12-12T01:00:10Z', 'quote', 'Pilot is in Seoul.', 'company_restriction', false,
+      'supersedes_fact_id', NULL, 'suggestions', '[]'::jsonb)));
+  SELECT count(*) INTO v_cnt FROM public.meetings WHERE id IN (v_ma, v_mz, v_mb) AND needs_reprocess;
+  v_res := public.apply_sync(v_mz, encode(sha256(convert_to(v_tz, 'UTF8')), 'hex'), jsonb_build_array(
+    jsonb_build_object('fact_key', 'bf_launch', 'label', 'Launch March 7', 'text', 'Launch is March 7.', 'speaker', 'Alex',
+      'spoken_at', '2026-12-17T01:00:10Z', 'quote', 'Launch is March 7.', 'company_restriction', false,
+      'supersedes_fact_id', v_march3, 'suggestions', '[]'::jsonb)));
+  IF v_cnt <> 3 OR (v_res->>'kept')::int <> 1 OR (v_res->>'added')::int <> 0
+     OR (SELECT count(*) FROM public.facts WHERE quote = 'Launch is March 7.') <> 1
+     OR NOT public.fact_is_superseded(v_march7) THEN
+    RAISE EXCEPTION '[Test 18 FAILED] queued=% %', v_cnt, v_res;
+  END IF;
+  v_results := v_results || jsonb_build_object('test_no', 18, 'check_name', 'Re-read a meeting whose fact a later meeting replaced',
+    'expected', '3 meetings queued; kept=1, added=0; one March 7 row, still superseded by March 10',
+    'actual', 'queued=' || v_cnt || '; ' || v_res::text);
+
+  -- #19 Re-reading a later meeting whose model names a same-time root ancestor (A) of its current
+  --     predecessor (edited version A2) keeps the link instead of failing on a cycle.
+  INSERT INTO public.meetings (title, held_at, source, external_id, raw_transcript)
+  VALUES ('Budget 1', '2026-12-21T01:00:00Z', 'granola', 'cy-p', '[00:00:10] Alex: Budget is 10K.') RETURNING id INTO v_cp;
+  PERFORM public.apply_sync(v_cp, encode(sha256(convert_to('[00:00:10] Alex: Budget is 10K.', 'UTF8')), 'hex'), jsonb_build_array(
+    jsonb_build_object('fact_key', 'cy_budget', 'label', 'Budget', 'text', 'Budget is 10K.', 'speaker', 'Alex',
+      'spoken_at', '2026-12-21T01:00:10Z', 'quote', 'Budget is 10K.', 'company_restriction', false,
+      'supersedes_fact_id', NULL, 'suggestions', '[]'::jsonb)));
+  SELECT id INTO v_a FROM public.facts WHERE quote = 'Budget is 10K.';
+  INSERT INTO public.meetings (title, held_at, source, external_id, raw_transcript)
+  VALUES ('Budget 2', '2026-12-22T01:00:00Z', 'granola', 'cy-m', v_tcm) RETURNING id INTO v_cm;
+  PERFORM public.apply_sync(v_cm, encode(sha256(convert_to(v_tcm, 'UTF8')), 'hex'), jsonb_build_array(
+    jsonb_build_object('fact_key', 'cy_budget', 'label', 'Budget', 'text', 'Budget is 12K.', 'speaker', 'Alex',
+      'spoken_at', '2026-12-22T01:00:10Z', 'quote', 'Budget is 12K.', 'company_restriction', false,
+      'supersedes_fact_id', v_a, 'suggestions', '[]'::jsonb)));
+  SELECT id INTO v_x FROM public.facts WHERE quote = 'Budget is 12K.';
+  -- The earlier utterance is edited (same time): A2 versions A, and the later meeting is queued.
+  UPDATE public.meetings SET raw_transcript = '[00:00:10] Alex: Budget is 11K.' WHERE id = v_cp;
+  PERFORM public.apply_sync(v_cp, encode(sha256(convert_to('[00:00:10] Alex: Budget is 11K.', 'UTF8')), 'hex'), jsonb_build_array(
+    jsonb_build_object('fact_key', 'cy_budget', 'label', 'Budget', 'text', 'Budget is 11K.', 'speaker', 'Alex',
+      'spoken_at', '2026-12-21T01:00:10Z', 'quote', 'Budget is 11K.', 'company_restriction', false,
+      'supersedes_fact_id', NULL, 'suggestions', '[]'::jsonb)));
+  SELECT id INTO v_a2 FROM public.facts WHERE quote = 'Budget is 11K.';
+  -- Re-read 1 names A2: X moves to A2.
+  PERFORM public.apply_sync(v_cm, encode(sha256(convert_to(v_tcm, 'UTF8')), 'hex'), jsonb_build_array(
+    jsonb_build_object('fact_key', 'cy_budget', 'label', 'Budget', 'text', 'Budget is 12K.', 'speaker', 'Alex',
+      'spoken_at', '2026-12-22T01:00:10Z', 'quote', 'Budget is 12K.', 'company_restriction', false,
+      'supersedes_fact_id', v_a2, 'suggestions', '[]'::jsonb)));
+  -- Re-read 2 names the root A.
+  UPDATE public.meetings SET synced_transcript_sha256 = NULL WHERE id = v_cm;
+  v_res := public.apply_sync(v_cm, encode(sha256(convert_to(v_tcm, 'UTF8')), 'hex'), jsonb_build_array(
+    jsonb_build_object('fact_key', 'cy_budget', 'label', 'Budget', 'text', 'Budget is 12K.', 'speaker', 'Alex',
+      'spoken_at', '2026-12-22T01:00:10Z', 'quote', 'Budget is 12K.', 'company_restriction', false,
+      'supersedes_fact_id', v_a, 'suggestions', '[]'::jsonb)));
+  IF v_a2 IS NULL OR (SELECT supersedes_fact_id FROM public.facts WHERE id = v_a2) IS DISTINCT FROM v_a
+     OR (SELECT supersedes_fact_id FROM public.facts WHERE id = v_x) IS DISTINCT FROM v_a2
+     OR (SELECT supersedes_fact_id FROM public.facts WHERE id = v_a) IS NOT NULL
+     OR (v_res->>'kept')::int <> 1 THEN
+    RAISE EXCEPTION '[Test 19 FAILED] %', v_res;
+  END IF;
+  v_results := v_results || jsonb_build_object('test_no', 19, 'check_name', 'Re-read naming a same-time root ancestor',
+    'expected', 'no error; chain stays 12K -> 11K -> 10K; kept=1', 'actual', v_res::text);
+
+  -- #20 Two meetings state different values on one topic with no supersession link: both stay out
+  --     of drafts even when approved, until the user resolves it (replace, or both current).
+  INSERT INTO public.meetings (title, held_at, source, external_id, raw_transcript)
+  VALUES ('Ship 1', '2026-12-23T01:00:00Z', 'granola', 'cf-1', E'[00:00:10] Alex: Ship on April 1.\n[00:00:20] Alex: Region is Seoul.') RETURNING id INTO v_k1;
+  INSERT INTO public.meetings (title, held_at, source, external_id, raw_transcript)
+  VALUES ('Ship 2', '2026-12-24T01:00:00Z', 'granola', 'cf-2', E'[00:00:10] Alex: Ship on April 8.\n[00:00:20] Alex: Region is Tokyo too.') RETURNING id INTO v_k2;
+  PERFORM public.apply_sync(v_k1, encode(sha256(convert_to(E'[00:00:10] Alex: Ship on April 1.\n[00:00:20] Alex: Region is Seoul.', 'UTF8')), 'hex'), jsonb_build_array(
+    jsonb_build_object('fact_key', 'cf_ship', 'label', 'Ship April 1', 'text', 'Ship on April 1.', 'speaker', 'Alex',
+      'spoken_at', '2026-12-23T01:00:10Z', 'quote', 'Ship on April 1.', 'company_restriction', false, 'supersedes_fact_id', NULL, 'suggestions', '[]'::jsonb),
+    jsonb_build_object('fact_key', 'cf_region', 'label', 'Region Seoul', 'text', 'Region is Seoul.', 'speaker', 'Alex',
+      'spoken_at', '2026-12-23T01:00:20Z', 'quote', 'Region is Seoul.', 'company_restriction', false, 'supersedes_fact_id', NULL, 'suggestions', '[]'::jsonb)));
+  PERFORM public.apply_sync(v_k2, encode(sha256(convert_to(E'[00:00:10] Alex: Ship on April 8.\n[00:00:20] Alex: Region is Tokyo too.', 'UTF8')), 'hex'), jsonb_build_array(
+    jsonb_build_object('fact_key', 'cf_ship', 'label', 'Ship April 8', 'text', 'Ship on April 8.', 'speaker', 'Alex',
+      'spoken_at', '2026-12-24T01:00:10Z', 'quote', 'Ship on April 8.', 'company_restriction', false, 'supersedes_fact_id', NULL, 'suggestions', '[]'::jsonb),
+    jsonb_build_object('fact_key', 'cf_region', 'label', 'Region Tokyo', 'text', 'Region is Tokyo too.', 'speaker', 'Alex',
+      'spoken_at', '2026-12-24T01:00:20Z', 'quote', 'Region is Tokyo too.', 'company_restriction', false, 'supersedes_fact_id', NULL, 'suggestions', '[]'::jsonb)));
+  SELECT id INTO v_f1 FROM public.facts WHERE quote = 'Ship on April 1.';
+  SELECT id INTO v_f2 FROM public.facts WHERE quote = 'Ship on April 8.';
+  SELECT id INTO v_g1 FROM public.facts WHERE quote = 'Region is Seoul.';
+  SELECT id INTO v_g2 FROM public.facts WHERE quote = 'Region is Tokyo too.';
+  INSERT INTO public.fact_audience (fact_id, recipient_id, status, decided_by)
+  SELECT x, v_rachel, 'cleared', 'user_confirmed' FROM unnest(ARRAY[v_f1, v_f2, v_g1, v_g2]) AS x
+  ON CONFLICT (fact_id, recipient_id) DO UPDATE SET status = 'cleared', decided_by = 'user_confirmed';
+  SELECT count(*) INTO v_cnt FROM public.cleared_facts_for(v_rachel) WHERE id IN (v_f1, v_f2, v_g1, v_g2);
+  v_conf := 'approved, unresolved: ' || v_cnt;
+  PERFORM public.resolve_fact_conflict(v_f1, v_f2, true);
+  PERFORM public.resolve_fact_conflict(v_g2, v_g1, false);
+  SELECT array_agg(id ORDER BY spoken_at) INTO v_ids_after FROM public.cleared_facts_for(v_rachel) WHERE id IN (v_f1, v_f2, v_g1, v_g2);
+  IF v_cnt <> 0 OR (SELECT supersedes_fact_id FROM public.facts WHERE id = v_f2) IS DISTINCT FROM v_f1
+     OR v_ids_after IS DISTINCT FROM ARRAY[v_g1, v_f2, v_g2] THEN
+    RAISE EXCEPTION '[Test 20 FAILED] % after=%', v_conf, v_ids_after;
+  END IF;
+  v_results := v_results || jsonb_build_object('test_no', 20, 'check_name', 'Unlinked same-topic facts conflict until resolved',
+    'expected', 'approved but unresolved: 0 drafted; April 8 replaces April 1; both regions current: Seoul, April 8, Tokyo',
+    'actual', v_conf || '; after: ' || array_length(v_ids_after, 1) || ' drafted');
+
+  -- #21 "Both are current" clears one pair only; replacing inserts into an existing chain.
+  INSERT INTO public.meetings (title, held_at, source, external_id, raw_transcript)
+  VALUES ('Tier 1', '2026-12-25T01:00:00Z', 'manual', 'tg-1', 'x') RETURNING id INTO v_m1;
+  INSERT INTO public.meetings (title, held_at, source, external_id, raw_transcript)
+  VALUES ('Tier 2', '2026-12-26T01:00:00Z', 'manual', 'tg-2', 'x') RETURNING id INTO v_m2;
+  INSERT INTO public.meetings (title, held_at, source, external_id, raw_transcript)
+  VALUES ('Tier 3', '2026-12-27T01:00:00Z', 'manual', 'tg-3', 'x') RETURNING id INTO v_m3;
+  INSERT INTO public.facts (fact_key, topic, label, text, source_meeting_id, speaker, spoken_at, quote) VALUES
+    ('tg_tier', 'tg_tier', 'Gold', 'Gold.', v_m1, 'A', '2026-12-25T01:00:10Z', 'Gold.') RETURNING id INTO v_t1;
+  INSERT INTO public.facts (fact_key, topic, label, text, source_meeting_id, speaker, spoken_at, quote) VALUES
+    ('tg_tier_2', 'tg_tier', 'Silver', 'Silver.', v_m2, 'A', '2026-12-26T01:00:10Z', 'Silver.') RETURNING id INTO v_t2;
+  INSERT INTO public.facts (fact_key, topic, label, text, source_meeting_id, speaker, spoken_at, quote) VALUES
+    ('tg_tier_3', 'tg_tier', 'Bronze', 'Bronze.', v_m3, 'A', '2026-12-27T01:00:10Z', 'Bronze.') RETURNING id INTO v_t3;
+  PERFORM public.resolve_fact_conflict(v_t1, v_t2, false);
+  PERFORM public.resolve_fact_conflict(v_t3, v_t1, false);
+  v_conf := 'conflicts after clearing 1-2 and 1-3: ' || public.fact_in_conflict(v_t1) || '/' || public.fact_in_conflict(v_t2) || '/' || public.fact_in_conflict(v_t3);
+  -- Seats: the model linked the Dec 27 value to Dec 25 but not the Dec 26 one.
+  INSERT INTO public.facts (fact_key, topic, label, text, source_meeting_id, speaker, spoken_at, quote) VALUES
+    ('tg_seats', 'tg_seats', 'Seats 10', 'Seats 10.', v_m1, 'A', '2026-12-25T01:00:20Z', 'Seats 10.') RETURNING id INTO v_sx;
+  INSERT INTO public.facts (fact_key, topic, label, text, source_meeting_id, speaker, spoken_at, quote) VALUES
+    ('tg_seats_2', 'tg_seats', 'Seats 20', 'Seats 20.', v_m2, 'A', '2026-12-26T01:00:20Z', 'Seats 20.') RETURNING id INTO v_sa;
+  INSERT INTO public.facts (fact_key, topic, label, text, source_meeting_id, speaker, spoken_at, quote, supersedes_fact_id) VALUES
+    ('tg_seats_3', 'tg_seats', 'Seats 30', 'Seats 30.', v_m3, 'A', '2026-12-27T01:00:20Z', 'Seats 30.', v_sx) RETURNING id INTO v_sc;
+  PERFORM public.resolve_fact_conflict(v_sa, v_sc, true);
+  -- Placing a fact under another fact from its own meeting would look like a transcript edit: refused.
+  INSERT INTO public.facts (fact_key, topic, label, text, source_meeting_id, speaker, spoken_at, quote) VALUES
+    ('tg_cap', 'tg_cap', 'Cap 1', 'Cap 1.', v_m1, 'A', '2026-12-25T01:00:30Z', 'Cap 1.') RETURNING id INTO v_cap_x;
+  INSERT INTO public.facts (fact_key, topic, label, text, source_meeting_id, speaker, spoken_at, quote) VALUES
+    ('tg_cap_2', 'tg_cap', 'Cap 2', 'Cap 2.', v_m1, 'A', '2026-12-25T01:00:40Z', 'Cap 2.') RETURNING id INTO v_cap_a;
+  INSERT INTO public.facts (fact_key, topic, label, text, source_meeting_id, speaker, spoken_at, quote, supersedes_fact_id) VALUES
+    ('tg_cap_3', 'tg_cap', 'Cap 3', 'Cap 3.', v_m3, 'A', '2026-12-27T01:00:30Z', 'Cap 3.', v_cap_x) RETURNING id INTO v_cap_c;
+  BEGIN
+    PERFORM public.resolve_fact_conflict(v_cap_a, v_cap_c, true);
+  EXCEPTION WHEN invalid_parameter_value THEN
+    v_raised := true;
+  END;
+  v_conf := v_conf || '; same-meeting link refused: ' || v_raised;
+  IF v_conf <> 'conflicts after clearing 1-2 and 1-3: false/true/true; same-meeting link refused: true'
+     OR (SELECT supersedes_fact_id FROM public.facts WHERE id = v_sc) IS DISTINCT FROM v_sa
+     OR (SELECT supersedes_fact_id FROM public.facts WHERE id = v_sa) IS DISTINCT FROM v_sx
+     OR public.fact_in_conflict(v_sc) THEN
+    RAISE EXCEPTION '[Test 21 FAILED] %', v_conf;
+  END IF;
+  v_results := v_results || jsonb_build_object('test_no', 21, 'check_name', 'Conflict resolution is per pair and keeps chains',
+    'expected', 'Silver/Bronze still conflict; Seats 30 -> Seats 20 -> Seats 10',
+    'actual', v_conf || '; chain ok');
 
   -- #10 Another user cannot Sync into, or read, this user's meeting.
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_user2, 'role', 'authenticated')::text, true);
