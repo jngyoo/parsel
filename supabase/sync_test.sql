@@ -23,7 +23,7 @@ DECLARE
   v_extract jsonb; v_res jsonb; v_sha text; v_new_discount uuid; v_err text;
   v_results jsonb := '[]'::jsonb; v_row jsonb; v_new_id_untimed uuid;
   v_ma uuid; v_mb uuid; v_mz uuid; v_ta text; v_tb text; v_tz text;
-  v_march3 uuid; v_march7 uuid; v_march10 uuid; v_budget uuid; v_hold uuid; v_mb_extract jsonb;
+  v_march3 uuid; v_march7 uuid; v_march10 uuid; v_budget uuid; v_hold uuid; v_mb_extract jsonb; v_my uuid;
 BEGIN
   EXECUTE 'SET LOCAL ROLE authenticated';
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_user2, 'role', 'authenticated')::text, true);
@@ -349,6 +349,28 @@ BEGIN
   v_results := v_results || jsonb_build_object('test_no', 17, 'check_name', 'Unlinked middle meeting, later meeting re-read',
     'expected', 'March 10 -> March 7 -> March 3; March 10 still cleared',
     'actual', v_res::text);
+
+  -- #18 An even older meeting queues all three; re-reading the middle meeting keeps its fact
+  --     (already replaced by the newest meeting) instead of copying it as a new current fact.
+  INSERT INTO public.meetings (title, held_at, source, external_id, raw_transcript)
+  VALUES ('Intro', '2026-12-12T01:00:00Z', 'granola', 'bf-y', '[00:00:10] Alex: Pilot is in Seoul.') RETURNING id INTO v_my;
+  PERFORM public.apply_sync(v_my, encode(sha256(convert_to('[00:00:10] Alex: Pilot is in Seoul.', 'UTF8')), 'hex'), jsonb_build_array(
+    jsonb_build_object('fact_key', 'bf_pilot', 'label', 'Pilot', 'text', 'Pilot is in Seoul.', 'speaker', 'Alex',
+      'spoken_at', '2026-12-12T01:00:10Z', 'quote', 'Pilot is in Seoul.', 'company_restriction', false,
+      'supersedes_fact_id', NULL, 'suggestions', '[]'::jsonb)));
+  SELECT count(*) INTO v_cnt FROM public.meetings WHERE id IN (v_ma, v_mz, v_mb) AND needs_reprocess;
+  v_res := public.apply_sync(v_mz, encode(sha256(convert_to(v_tz, 'UTF8')), 'hex'), jsonb_build_array(
+    jsonb_build_object('fact_key', 'bf_launch', 'label', 'Launch March 7', 'text', 'Launch is March 7.', 'speaker', 'Alex',
+      'spoken_at', '2026-12-17T01:00:10Z', 'quote', 'Launch is March 7.', 'company_restriction', false,
+      'supersedes_fact_id', v_march3, 'suggestions', '[]'::jsonb)));
+  IF v_cnt <> 3 OR (v_res->>'kept')::int <> 1 OR (v_res->>'added')::int <> 0
+     OR (SELECT count(*) FROM public.facts WHERE quote = 'Launch is March 7.') <> 1
+     OR NOT public.fact_is_superseded(v_march7) THEN
+    RAISE EXCEPTION '[Test 18 FAILED] queued=% %', v_cnt, v_res;
+  END IF;
+  v_results := v_results || jsonb_build_object('test_no', 18, 'check_name', 'Re-read a meeting whose fact a later meeting replaced',
+    'expected', '3 meetings queued; kept=1, added=0; one March 7 row, still superseded by March 10',
+    'actual', 'queued=' || v_cnt || '; ' || v_res::text);
 
   -- #10 Another user cannot Sync into, or read, this user's meeting.
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_user2, 'role', 'authenticated')::text, true);

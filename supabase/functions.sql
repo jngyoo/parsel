@@ -246,7 +246,9 @@ BEGIN
     WHERE f.owner_id = v_owner
       AND f.source_meeting_id = p_meeting_id
       AND NOT (f.id = ANY (v_touched))
-      AND NOT public.fact_is_superseded(f.id)
+      -- Older versions within this meeting are history; a fact replaced by a later meeting is
+      -- still this meeting's fact and keeps its row when that meeting is re-read.
+      AND NOT EXISTS (SELECT 1 FROM public.facts g WHERE g.supersedes_fact_id = f.id AND g.source_meeting_id = p_meeting_id)
       AND public.normalize_quote(f.quote) = public.normalize_quote(v_quote)
     ORDER BY f.spoken_at, f.fact_key
     LIMIT 1;
@@ -298,7 +300,8 @@ BEGIN
           v_relinked := v_relinked + 1;
         ELSE
           SELECT * INTO v_old FROM public.facts WHERE id = v_match.supersedes_fact_id;
-          IF v_old.source_meeting_id <> p_meeting_id AND v_link.spoken_at > v_old.spoken_at THEN
+          -- >=: an edited version of the old target shares its time.
+          IF v_old.source_meeting_id <> p_meeting_id AND v_link.spoken_at >= v_old.spoken_at THEN
             IF v_link.supersedes_fact_id IS NULL AND NOT EXISTS (
               SELECT 1 FROM public.facts g
               WHERE g.supersedes_fact_id = v_old.id AND g.id <> v_match.id AND g.owner_id = v_owner
@@ -332,7 +335,7 @@ BEGIN
     WHERE f.owner_id = v_owner
       AND f.source_meeting_id = p_meeting_id
       AND NOT (f.id = ANY (v_touched))
-      AND NOT public.fact_is_superseded(f.id)
+      AND NOT EXISTS (SELECT 1 FROM public.facts g WHERE g.supersedes_fact_id = f.id AND g.source_meeting_id = p_meeting_id)
       AND f.spoken_at = COALESCE((v_item->>'spoken_at')::timestamptz, v_meeting.held_at)
       -- A fact whose quote is still extracted is matched by quote, even if its timestamp moved.
       AND NOT EXISTS (
