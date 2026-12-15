@@ -2,7 +2,7 @@ import { generateJson } from "../_shared/ai.ts";
 import { loadRecipient, rpc, userClient } from "../_shared/db.ts";
 import { requireUuid, serve } from "../_shared/http.ts";
 
-type ClearedFact = { id: string; fact_key: string; text: string; quote: string };
+type ClearedFact = { id: string; fact_key: string; text: string };
 
 const DRAFT_SCHEMA = {
   type: "object",
@@ -24,7 +24,8 @@ serve(async (req, input) => {
   // The drafting window: RLS returns only facts cleared for this recipient and not company-restricted.
   // Nothing else (transcripts, other recipients' facts, earlier drafts) is read in this function.
   const cleared = await rpc<ClearedFact>(db, "cleared_facts_for", { p_recipient: recipientId });
-  const inputFacts = cleared.map(({ id, fact_key, text, quote }) => ({ id, fact_key, text, quote }));
+  // Only the approved fact text is sent; source quotes can carry unapproved transcript detail.
+  const inputFacts = cleared.map(({ id, fact_key, text }) => ({ id, fact_key, text }));
 
   const draft = await generateJson<{ subject: string; body: string; used_fact_ids: string[]; preference_fact_ids: string[] }>(
     "draft",
@@ -54,7 +55,7 @@ serve(async (req, input) => {
     log_id: log.id,
     subject: draft.subject,
     body: draft.body,
-    input_facts: inputFacts.map(({ id, fact_key, text }) => ({ id, fact_key, text })),
+    input_facts: inputFacts,
     total_fact_count: totalFacts ?? 0,
     used_fact_ids: draft.used_fact_ids.filter((id) => sentIds.has(id)),
     preference_fact_ids: draft.preference_fact_ids.filter((id) => sentIds.has(id)),

@@ -39,6 +39,9 @@ CREATE TABLE IF NOT EXISTS public.meetings (
   created_at     timestamptz NOT NULL DEFAULT now()
 );
 
+-- SHA-256 of the raw_transcript the stored facts were last extracted from; lets Sync skip unchanged input.
+ALTER TABLE public.meetings ADD COLUMN IF NOT EXISTS synced_transcript_sha256 text;
+
 CREATE INDEX IF NOT EXISTS meetings_owner_id_idx
   ON public.meetings (owner_id);
 
@@ -66,6 +69,10 @@ CREATE TABLE IF NOT EXISTS public.facts (
 ALTER TABLE public.facts ADD COLUMN IF NOT EXISTS label text;
 ALTER TABLE public.facts ADD COLUMN IF NOT EXISTS supersedes_fact_id uuid REFERENCES public.facts(id) ON DELETE SET NULL;
 
+CREATE INDEX IF NOT EXISTS facts_supersedes_fact_id_idx
+  ON public.facts (supersedes_fact_id)
+  WHERE supersedes_fact_id IS NOT NULL;
+
 CREATE INDEX IF NOT EXISTS facts_owner_id_idx
   ON public.facts (owner_id);
 
@@ -86,6 +93,11 @@ CREATE TABLE IF NOT EXISTS public.fact_audience (
   updated_at   timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (fact_id, recipient_id)
 );
+
+-- The AI's proposal is kept beside the authoritative status/decided_by; it never grants access.
+ALTER TABLE public.fact_audience ADD COLUMN IF NOT EXISTS suggested_status text
+  CHECK (suggested_status IN ('cleared', 'restricted', 'unset'));
+ALTER TABLE public.fact_audience ADD COLUMN IF NOT EXISTS suggestion_reason text;
 
 CREATE INDEX IF NOT EXISTS fact_audience_owner_recipient_status_idx
   ON public.fact_audience (owner_id, recipient_id, status);

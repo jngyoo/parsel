@@ -1,4 +1,5 @@
 import { generateJson } from "../_shared/ai.ts";
+import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { userClient } from "../_shared/db.ts";
 import { HttpError, serve } from "../_shared/http.ts";
 
@@ -88,7 +89,7 @@ serve(async (req) => {
 
   const { data: meeting, error: meetingError } = await db
     .from("meetings")
-    .select("id, held_at, attendee_ids, raw_transcript")
+    .select("id, held_at, attendee_ids, raw_transcript, synced_transcript_sha256")
     .eq("meeting_key", MEETING_KEY)
     .maybeSingle();
   if (meetingError) throw meetingError;
@@ -98,6 +99,12 @@ serve(async (req) => {
   if (peopleError) throw peopleError;
   const recipients = people.filter((p) => RECIPIENT_KEYS.includes(p.person_key));
   const attendees = people.filter((p) => meeting.attendee_ids.includes(p.id)).map((p) => p.name);
+
+  // The stored facts already come from this exact transcript: return them instead of re-extracting.
+  const transcriptSha256 = await sha256Hex(meeting.raw_transcript);
+  if (meeting.synced_transcript_sha256 === transcriptSha256) {
+    return { status: "already_synced", facts: await currentFacts(db, meeting.id), ignored: [], speaker_map: [] };
+  }
 
   const { data: earlierFacts, error: earlierError } = await db
     .from("facts")
@@ -118,73 +125,72 @@ serve(async (req) => {
     "medium",
   );
 
-  // Re-running Sync replaces this meeting's facts instead of duplicating them.
-  const { error: deleteError } = await db.from("facts").delete().eq("source_meeting_id", meeting.id);
-  if (deleteError) throw deleteError;
-
-  const usedKeys = new Set(earlierFacts.map((f) => f.fact_key));
-
+  // apply_sync matches facts by source utterance, keeps decisions on unchanged facts, versions edited
+  // ones for fresh review, and stores AI proposals only as suggested_status. It runs in one transaction
+  // under a meeting row lock, so concurrent Syncs serialize and the later one becomes a no-op.
   const heldAt = new Date(meeting.held_at).getTime();
-  const rows = result.facts.map((fact) => {
-    let key = fact.fact_key;
-    for (let n = 2; usedKeys.has(key); n++) key = `${fact.fact_key}_${n}`;
-    usedKeys.add(key);
-    return {
-      fact_key: key,
-      label: fact.label,
-      supersedes_fact_id: fact.supersedes_fact_key ? earlierIdByKey.get(fact.supersedes_fact_key) ?? null : null,
-      text: fact.text,
-      source_meeting_id: meeting.id,
-      speaker: fact.speaker_name ?? fact.speaker_label,
-      spoken_at: new Date(heldAt + elapsedMs(fact.timestamp)).toISOString(),
-      quote: fact.quote,
-      company_restriction: fact.company_restriction,
-      heard_by: meeting.attendee_ids,
-    };
-  });
-  const { data: inserted, error: insertError } = rows.length
-    ? await db.from("facts").insert(rows).select("id, fact_key")
-    : { data: [], error: null };
-  if (insertError) throw insertError;
+  const facts = result.facts.map((fact) => ({
+    fact_key: fact.fact_key,
+    label: fact.label,
+    text: fact.text,
+    speaker: fact.speaker_name ?? fact.speaker_label,
+    spoken_at: elapsedMs(fact.timestamp) === null ? null : new Date(heldAt + elapsedMs(fact.timestamp)!).toISOString(),
+    quote: fact.quote,
+    company_restriction: fact.company_restriction,
+    supersedes_fact_id: fact.supersedes_fact_key ? earlierIdByKey.get(fact.supersedes_fact_key) ?? null : null,
+    suggestions: recipients.map((r) => {
+      const a = fact.audience.find((x) => x.person_key === r.person_key);
+      return { recipient_id: r.id, status: a?.status ?? null, reason: a?.reason ?? null };
+    }),
+  }));
 
-  // AI proposals are never stored as decisions. Every recipient row starts 'unset' so the drafting
-  // window stays closed until a person confirms; only an explicit company prohibition is written as such.
-  const recipientIdByKey = new Map(recipients.map((r) => [r.person_key, r.id]));
-  const audienceRows = inserted.flatMap((row, i) =>
-    recipients.map((r) => ({
-      fact_id: row.id,
-      recipient_id: r.id,
-      status: result.facts[i].company_restriction ? "restricted" : "unset",
-      decided_by: result.facts[i].company_restriction ? "company" : "ai_suggested",
-    }))
-  );
-  if (audienceRows.length) {
-    const { error } = await db.from("fact_audience").insert(audienceRows);
-    if (error) throw error;
+  const { data: applied, error: applyError } = await db.rpc("apply_sync", {
+    p_meeting_id: meeting.id,
+    p_transcript_sha256: transcriptSha256,
+    p_facts: facts,
+  });
+  if (applyError) {
+    if (applyError.code === "40001") throw new HttpError(409, applyError.message);
+    throw applyError;
   }
 
   return {
-    facts: inserted.map((row, i) => ({
-      id: row.id,
-      fact_key: row.fact_key,
-      label: rows[i].label,
-      supersedes_fact_id: rows[i].supersedes_fact_id,
-      text: result.facts[i].text,
-      speaker: rows[i].speaker,
-      quote: result.facts[i].quote,
-      company_restriction: result.facts[i].company_restriction,
-      suggestions: result.facts[i].audience
-        .filter((a) => recipientIdByKey.has(a.person_key))
-        .map((a) => ({ recipient_id: recipientIdByKey.get(a.person_key), status: a.status, reason: a.reason })),
-    })),
+    status: (applied as { status: string }).status,
+    facts: await currentFacts(db, meeting.id),
     ignored: result.ignored,
     speaker_map: result.speaker_map,
   };
 });
 
-function elapsedMs(timestamp: string | null): number {
+// Current (not superseded) facts of the meeting, with the stored AI proposals as suggestions.
+async function currentFacts(db: SupabaseClient, meetingId: string) {
+  const { data, error } = await db
+    .from("facts")
+    .select("id, fact_key, label, supersedes_fact_id, text, speaker, quote, company_restriction, fact_audience(recipient_id, suggested_status, suggestion_reason)")
+    .eq("source_meeting_id", meetingId)
+    .order("spoken_at", { ascending: true })
+    .order("fact_key", { ascending: true });
+  if (error) throw error;
+  const superseded = new Set(data.map((f) => f.supersedes_fact_id).filter(Boolean));
+  return data
+    .filter((f) => !superseded.has(f.id))
+    .map(({ fact_audience, ...fact }) => ({
+      ...fact,
+      suggestions: (fact_audience as { recipient_id: string; suggested_status: string | null; suggestion_reason: string | null }[])
+        .filter((a) => a.suggested_status)
+        .map((a) => ({ recipient_id: a.recipient_id, status: a.suggested_status, reason: a.suggestion_reason ?? "" })),
+    }));
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// null when the model gave no usable timestamp; apply_sync then keeps a matched fact's known time.
+function elapsedMs(timestamp: string | null): number | null {
   const match = timestamp?.match(/^(\d{1,2}):(\d{2}):(\d{2})$/);
-  if (!match) return 0;
+  if (!match) return null;
   const [, h, m, s] = match.map(Number);
   return ((h * 60 + m) * 60 + s) * 1000;
 }

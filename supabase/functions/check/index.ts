@@ -71,9 +71,13 @@ serve(async (req, input) => {
 
   // The verdict is recomputed here from the permission data, never taken from the model:
   // the model only decides which facts the text reveals.
+  // Fail closed: output that cannot be tied to a guarded fact is an error, never a pass.
+  if (modelOutput.verdict !== "pass" && modelOutput.findings.length === 0) {
+    throw new HttpError(502, "The checker returned a verdict without evidence. Run the check again.");
+  }
   const findings = modelOutput.findings.flatMap((finding) => {
     const fact = factsById.get(finding.fact_id);
-    if (!fact) return [];
+    if (!fact) throw new HttpError(502, "The checker cited an unknown fact. Run the check again.");
     return [{
       fact_id: fact.id,
       fact_key: fact.fact_key,

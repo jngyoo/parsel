@@ -77,39 +77,39 @@ BEGIN
 
   -- ==========================================================================
   -- #2: cleared_facts_for(rachel)
-  -- 기대값: 7개, discount_ceiling 없음
+  -- 기대값: 6개, discount_ceiling 없음, superseded original_go_live_jan_15 없음
   -- ==========================================================================
-  SELECT count(*), COALESCE(bool_or(fact_key = 'discount_ceiling'), false)
+  SELECT count(*), COALESCE(bool_or(fact_key IN ('discount_ceiling', 'original_go_live_jan_15')), false)
     INTO v_cnt, v_has_discount
     FROM public.cleared_facts_for(v_rachel_id);
 
-  IF v_cnt <> 7 OR v_has_discount THEN
-    RAISE EXCEPTION '[Test 2 FAILED] Expected 7 facts without discount_ceiling, got count=%, has_discount=%', v_cnt, v_has_discount;
+  IF v_cnt <> 6 OR v_has_discount THEN
+    RAISE EXCEPTION '[Test 2 FAILED] Expected 6 facts without discount_ceiling/original_go_live_jan_15, got count=%, has_excluded=%', v_cnt, v_has_discount;
   END IF;
 
   v_results := v_results || jsonb_build_object(
     'test_no', 2, 'check_name', 'cleared_facts_for(rachel)',
-    'expected', '7 facts, no discount_ceiling',
-    'actual', v_cnt || ' facts, has_discount=' || v_has_discount, 'result', 'PASS'
+    'expected', '6 facts, no discount_ceiling, no superseded Jan 15',
+    'actual', v_cnt || ' facts, has_excluded=' || v_has_discount, 'result', 'PASS'
   );
 
   -- ==========================================================================
   -- #3: cleared_facts_for(vp)
-  -- 기대값: 10개, discount_ceiling 있음, legal_hold_license_dispute 없음
+  -- 기대값: 9개, discount_ceiling 있음, legal_hold_license_dispute·superseded Jan 15 없음
   -- ==========================================================================
   SELECT count(*),
          COALESCE(bool_or(fact_key = 'discount_ceiling'), false),
-         COALESCE(bool_or(fact_key = 'legal_hold_license_dispute'), false)
+         COALESCE(bool_or(fact_key IN ('legal_hold_license_dispute', 'original_go_live_jan_15')), false)
     INTO v_cnt, v_has_discount, v_has_legal
     FROM public.cleared_facts_for(v_vp_id);
 
-  IF v_cnt <> 10 OR NOT v_has_discount OR v_has_legal THEN
-    RAISE EXCEPTION '[Test 3 FAILED] Expected 10 facts (discount=true, legal=false), got count=%, discount=%, legal=%', v_cnt, v_has_discount, v_has_legal;
+  IF v_cnt <> 9 OR NOT v_has_discount OR v_has_legal THEN
+    RAISE EXCEPTION '[Test 3 FAILED] Expected 9 facts (discount=true, legal/jan15=false), got count=%, discount=%, legal/jan15=%', v_cnt, v_has_discount, v_has_legal;
   END IF;
 
   v_results := v_results || jsonb_build_object(
     'test_no', 3, 'check_name', 'cleared_facts_for(vp)',
-    'expected', '10 facts, discount=true, legal=false',
+    'expected', '9 facts, discount=true, legal=false, jan15=false',
     'actual', v_cnt || ' facts, discount=' || v_has_discount || ', legal=' || v_has_legal, 'result', 'PASS'
   );
 
@@ -275,7 +275,7 @@ BEGIN
 
   -- ==========================================================================
   -- #11: dedicated_se_support_option을 rachel에게 cleared로 update
-  -- 기대값: 성공, 이후 cleared_facts_for(rachel) = 8개
+  -- 기대값: 성공, 이후 cleared_facts_for(rachel) = 7개
   -- ==========================================================================
   UPDATE public.fact_audience
      SET status = 'cleared',
@@ -285,13 +285,13 @@ BEGIN
      AND recipient_id = v_rachel_id;
 
   SELECT count(*) INTO v_cnt FROM public.cleared_facts_for(v_rachel_id);
-  IF v_cnt <> 8 THEN
-    RAISE EXCEPTION '[Test 11 FAILED] Expected 8 cleared facts for Rachel after confirming dedicated_se_support_option, got %', v_cnt;
+  IF v_cnt <> 7 THEN
+    RAISE EXCEPTION '[Test 11 FAILED] Expected 7 cleared facts for Rachel after confirming dedicated_se_support_option, got %', v_cnt;
   END IF;
 
   v_results := v_results || jsonb_build_object(
     'test_no', 11, 'check_name', 'Confirm dedicated_se_support_option -> cleared for Rachel',
-    'expected', 'Success, cleared_facts_for(rachel) = 8',
+    'expected', 'Success, cleared_facts_for(rachel) = 7',
     'actual', 'Success, count = ' || v_cnt, 'result', 'PASS'
   );
 
