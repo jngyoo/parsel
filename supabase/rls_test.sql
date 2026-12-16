@@ -2,11 +2,11 @@
 -- Parsel RLS & Two-Window Verification Suite (`rls_test.sql`)
 --
 -- How to run:
---   1. Execute schema.sql -> seed_demo.sql -> rls.sql -> functions.sql
+--   1. Execute schema.sql -> seed_demo.sql -> rls.sql -> functions.sql -> import.sql
 --   2. Paste this entire file into Supabase SQL Editor and click Run.
---   3. All 12 checks run under `SET LOCAL ROLE authenticated` (real RLS active).
+--   3. All 16 checks run under `SET LOCAL ROLE authenticated` or `anon` (real RLS active).
 --      Any mismatch raises an immediate exception; on success, synthetic test
---      users are cleaned up and a 12-row PASS table is returned.
+--      users are cleaned up and a 16-row PASS table is returned.
 -- ============================================================================
 
 CREATE TEMP TABLE IF NOT EXISTS _parsel_rls_test_results (
@@ -41,6 +41,9 @@ DECLARE
   v_legal_comp       boolean;
   v_caught           boolean;
   v_err_msg          text;
+  v_token            text;
+  v_token2           text;
+  v_import           jsonb;
 
   -- Accumulate pass rows so we only write to temp table after RESET ROLE
   v_results jsonb := '[]'::jsonb;
@@ -313,6 +316,75 @@ BEGIN
     'actual', 'Clean reset (' || v_cnt || ' facts)', 'result', 'PASS'
   );
 
+  -- ==========================================================================
+  -- #13-16: import keys and import_meeting (My workspace)
+  -- ==========================================================================
+  -- Both users already have a 'me' person from seed_demo.
+  v_token := public.create_import_token();
+
+  -- #13 A wrong key is rejected.
+  v_caught := false;
+  BEGIN
+    PERFORM public.import_meeting('prsl_wrong', 'granola', 'ext-1', 'Kickoff', now(), ARRAY['Minho Seo'], 'hello');
+  EXCEPTION WHEN invalid_authorization_specification THEN v_caught := true;
+  END;
+  IF NOT v_caught THEN RAISE EXCEPTION '[Test 13 FAILED] import_meeting accepted a wrong key'; END IF;
+  v_results := v_results || jsonb_build_object(
+    'test_no', 13, 'check_name', 'import_meeting with a wrong key',
+    'expected', 'Exception (28000)', 'actual', 'Rejected', 'result', 'PASS');
+
+  -- #14 As anon with the right key: imported once, then already_imported; attendees mapped by name.
+  EXECUTE 'SET LOCAL ROLE anon';
+  PERFORM set_config('request.jwt.claim.sub', '', true);
+  PERFORM set_config('request.jwt.claims', json_build_object('role', 'anon')::text, true);
+  v_import := public.import_meeting(v_token, 'granola', 'ext-1', 'Kickoff', now(), ARRAY['minho SEO', 'Alex Kim', 'Alex Kim'], 'hello');
+  v_err_msg := public.import_meeting(v_token, 'granola', 'ext-1', 'Kickoff', now(), ARRAY['Alex Kim'], 'hello') ->> 'status';
+  EXECUTE 'SET LOCAL ROLE authenticated';
+  PERFORM set_config('request.jwt.claim.sub', v_user1::text, true);
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_user1, 'role', 'authenticated')::text, true);
+  SELECT count(*) INTO v_cnt FROM public.meetings WHERE external_id = 'ext-1' AND sync_status = 'pending'
+    AND attendee_ids = ARRAY[(SELECT id FROM public.people WHERE person_key = 'me'), (SELECT id FROM public.people WHERE name = 'Alex Kim' AND is_external)];
+  IF v_import ->> 'status' <> 'imported' OR v_err_msg <> 'already_imported' OR v_cnt <> 1
+     OR (SELECT count(*) FROM public.people WHERE name = 'Alex Kim') <> 1 THEN
+    RAISE EXCEPTION '[Test 14 FAILED] first=%, second=%, matching meetings=%', v_import, v_err_msg, v_cnt;
+  END IF;
+  v_results := v_results || jsonb_build_object(
+    'test_no', 14, 'check_name', 'import_meeting twice as anon',
+    'expected', 'imported, then already_imported; 1 meeting; me matched, 1 new external person',
+    'actual', (v_import ->> 'status') || ', ' || v_err_msg || '; ' || v_cnt || ' meeting', 'result', 'PASS');
+
+  -- #15 User 2's key writes only into User 2's data, even when User 1 calls it with the same external_id.
+  PERFORM set_config('request.jwt.claim.sub', v_user2::text, true);
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_user2, 'role', 'authenticated')::text, true);
+  v_token2 := public.create_import_token();
+  PERFORM set_config('request.jwt.claim.sub', v_user1::text, true);
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_user1, 'role', 'authenticated')::text, true);
+  v_import := public.import_meeting(v_token2, 'granola', 'ext-1', 'Other kickoff', now(), ARRAY['Minho Seo'], 'hi');
+  SELECT count(*) INTO v_cnt FROM public.meetings WHERE external_id = 'ext-1';
+  IF v_import ->> 'status' <> 'imported' OR v_cnt <> 1
+     OR (SELECT owner_id FROM public.meetings WHERE id = (v_import ->> 'meeting_id')::uuid) IS NOT NULL THEN
+    RAISE EXCEPTION '[Test 15 FAILED] import=%, user1 ext-1 meetings=%', v_import, v_cnt;
+  END IF;
+  v_results := v_results || jsonb_build_object(
+    'test_no', 15, 'check_name', 'User 1 imports with User 2''s key',
+    'expected', 'Meeting owned by User 2, invisible to User 1', 'actual', (v_import ->> 'status') || '; User 1 sees ' || v_cnt || ' ext-1 meeting', 'result', 'PASS');
+
+  -- #16 import_tokens rows are readable only by their owner; anon cannot read the table.
+  SELECT count(*) INTO v_cnt FROM public.import_tokens;
+  v_caught := false;
+  EXECUTE 'SET LOCAL ROLE anon';
+  BEGIN
+    PERFORM 1 FROM public.import_tokens;
+  EXCEPTION WHEN insufficient_privilege THEN v_caught := true;
+  END;
+  EXECUTE 'SET LOCAL ROLE authenticated';
+  IF v_cnt <> 1 OR (SELECT owner_id FROM public.import_tokens) <> v_user1 OR NOT v_caught THEN
+    RAISE EXCEPTION '[Test 16 FAILED] user1 sees % token rows, anon denied=%', v_cnt, v_caught;
+  END IF;
+  v_results := v_results || jsonb_build_object(
+    'test_no', 16, 'check_name', 'Read import_tokens across owners',
+    'expected', 'User 1 sees only own row; anon denied', 'actual', v_cnt || ' row; anon denied', 'result', 'PASS');
+
   -- --------------------------------------------------------------------------
   -- Reset role back to SQL Editor user, clean up synthetic test users, log PASS table
   -- --------------------------------------------------------------------------
@@ -323,6 +395,7 @@ BEGIN
   DELETE FROM public.facts         WHERE owner_id IN (v_user1, v_user2);
   DELETE FROM public.meetings      WHERE owner_id IN (v_user1, v_user2);
   DELETE FROM public.people        WHERE owner_id IN (v_user1, v_user2);
+  DELETE FROM public.import_tokens WHERE owner_id IN (v_user1, v_user2);
 
   FOR v_row IN SELECT * FROM jsonb_array_elements(v_results)
   LOOP

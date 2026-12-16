@@ -12,6 +12,8 @@ const POLICY_EXCERPT = `CREATE POLICY facts_recipient_scope_restrictive ON publi
         AND fa.status = 'cleared')));`;
 
 const SHARE_TEXT: Record<ShareStatus, string> = { cleared: "Can know", restricted: "Private", unset: "Needs approval" };
+const RESYNC_MARKER: Marker = { kind: "hold", text: "Re-sync pending" };
+const CONFLICT_MARKER: Marker = { kind: "hold", text: "Conflict: review" };
 
 export function firstName(name: string | undefined) {
   return name?.split(" ")[0] ?? "";
@@ -61,6 +63,7 @@ export type FactContext = {
   suggestions: Record<string, Suggestion[]>;
   busy: boolean;
   onDecide: (factId: string, recipientId: string, status: ShareStatus) => void;
+  onResolveConflict?: (factId: string, otherId: string, replace: boolean) => void;
 };
 
 function FactSource(props: FactContext & { fact: Fact; previous?: Fact }) {
@@ -72,6 +75,39 @@ function FactSource(props: FactContext & { fact: Fact; previous?: Fact }) {
         {fact.speaker} · {formatTime(fact.spoken_at)} · {meetingTitle(fact.source_meeting_id)}
       </p>
       <blockquote>“{fact.quote}”</blockquote>
+      {fact.awaiting_resync && (
+        <p className="source-meta">
+          An earlier meeting was added after a later one was synced. This item is left out of drafts until the later meetings are re-read, in
+          case one of them replaces it.
+        </p>
+      )}
+      {fact.conflicts_with.map((id) => {
+        const other = props.facts.find((f) => f.id === id);
+        if (!other) return null;
+        // Same order as public.resolve_fact_conflict: meeting date, then utterance time, then id.
+        const order = (f: Fact) => [Date.parse(props.meetings.find((m) => m.id === f.source_meeting_id)?.held_at ?? ""), Date.parse(f.spoken_at)];
+        const [a, b] = [order(fact), order(other)];
+        const factIsNewer = a[0] !== b[0] ? a[0] > b[0] : a[1] !== b[1] ? a[1] > b[1] : fact.id > other.id;
+        const [older, newer] = factIsNewer ? [other, fact] : [fact, other];
+        return (
+          <div key={id} className="conflict">
+            <p className="source-meta">
+              Conflicts with “{other.label}” ({meetingTitle(other.source_meeting_id)}, {formatTime(other.spoken_at)}). Both are left out of
+              drafts until you resolve it; sharing approvals do not resolve it.
+            </p>
+            {props.onResolveConflict && (
+              <span className="share-actions">
+                <button disabled={props.busy} onClick={() => props.onResolveConflict!(fact.id, id, true)}>
+                  “{newer.label}” replaces “{older.label}”
+                </button>
+                <button disabled={props.busy} onClick={() => props.onResolveConflict!(fact.id, id, false)}>
+                  Both are current
+                </button>
+              </span>
+            )}
+          </div>
+        );
+      })}
       {previous && (
         <p className="source-meta">
           Replaces “{previous.label}” ({meetingTitle(previous.source_meeting_id)}, {formatTime(previous.spoken_at)}). The
@@ -109,6 +145,17 @@ function FactSource(props: FactContext & { fact: Fact; previous?: Fact }) {
   );
 }
 
+export type PendingSuggestion = Suggestion & { factId: string };
+
+// AI proposals the user has not decided yet (company restrictions are never proposable).
+export function pendingSuggestions(facts: Fact[], suggestions: Record<string, Suggestion[]>): PendingSuggestion[] {
+  return facts.flatMap((fact) =>
+    (suggestions[fact.id] ?? [])
+      .filter((s) => !fact.company_restriction && s.status !== "unset" && fact.audience[s.recipient_id] === "unset")
+      .map((s) => ({ factId: fact.id, ...s })),
+  );
+}
+
 function ChipList(props: FactContext & { items: ChipItem[]; empty: ReactNode }) {
   const [openId, setOpenId] = useState<string | null>(null);
   const open = props.items.find((item) => item.fact.id === openId);
@@ -126,7 +173,7 @@ function ChipList(props: FactContext & { items: ChipItem[]; empty: ReactNode }) 
           >
             {previous ? <ChangeLabel from={previous.label} to={fact.label} /> : fact.label}
             {markers.map((m) => (
-              <span key={m.kind} className={`marker ${m.kind}`}>
+              <span key={m.text} className={`marker ${m.kind}`}>
                 {m.text}
               </span>
             ))}
@@ -148,9 +195,12 @@ export function MeetingCard(
     syncState: SyncState;
     source: SyncSource | null;
     primary: boolean;
-    onSync: () => void;
-    onLoadPrepared: () => void;
+    onSync: (() => void) | null;
+    onLoadPrepared?: () => void;
     onConfirmSuggestions: (() => void) | null;
+    eyebrow?: string;
+    syncLabel?: string;
+    sharingNote?: ReactNode;
   },
 ) {
   const { meeting } = props;
@@ -161,6 +211,8 @@ export function MeetingCard(
 
   const items: ChipItem[] = fromMeeting.map((fact) => {
     const markers: Marker[] = [];
+    if (fact.awaiting_resync) markers.push(RESYNC_MARKER);
+    if (fact.conflicts_with.length) markers.push(CONFLICT_MARKER);
     if (fact.company_restriction) markers.push({ kind: "private", text: "Legal hold" });
     else if (props.recipients.some((r) => (fact.audience[r.id] ?? "unset") === "unset"))
       markers.push({ kind: "hold", text: "Needs approval" });
@@ -171,7 +223,7 @@ export function MeetingCard(
     <section className="card meeting">
       <div className="meeting-head">
         <div className="meeting-id">
-          <p className="eyebrow">Today's meeting</p>
+          <p className="eyebrow">{props.eyebrow ?? "Today's meeting"}</p>
           <h2>{meeting.title}</h2>
           <div className="meeting-meta">
             <span className="avatars">
@@ -183,18 +235,18 @@ export function MeetingCard(
           </div>
         </div>
         <div className="meeting-actions">
-          <button className={props.primary ? "primary" : ""} disabled={running || props.busy} onClick={props.onSync}>
-            {running ? (
-              <>
-                <span className="spinner" aria-hidden /> Reading transcript… about 30s
-              </>
-            ) : fromMeeting.length ? (
-              "Sync again"
-            ) : (
-              "Sync meeting"
-            )}
-          </button>
-          {!running && fromMeeting.length === 0 && (
+          {props.onSync && (
+            <button className={props.primary ? "primary" : ""} disabled={running || props.busy} onClick={props.onSync}>
+              {running ? (
+                <>
+                  <span className="spinner" aria-hidden /> Reading transcript… about 30s
+                </>
+              ) : (
+                props.syncLabel ?? (fromMeeting.length ? "Sync again" : "Sync meeting")
+              )}
+            </button>
+          )}
+          {props.onLoadPrepared && !running && fromMeeting.length === 0 && (
             <button className="link" disabled={props.busy} onClick={props.onLoadPrepared}>
               Skip: load prepared result
             </button>
@@ -204,7 +256,7 @@ export function MeetingCard(
 
       {props.syncState.status === "error" && (
         <p className="inline-error" role="alert">
-          Sync failed. {props.syncState.message} Try again, or load the prepared result.
+          Sync failed. {props.syncState.message} {props.onLoadPrepared ? "Try again, or load the prepared result." : "Retry, or reload the page."}
         </p>
       )}
 
@@ -220,6 +272,7 @@ export function MeetingCard(
               </span>
             )}
           </p>
+          {props.sharingNote && <p className="muted sharing-note">{props.sharingNote}</p>}
           <ChipList {...props} items={items} empty={null} />
           {props.onConfirmSuggestions && (
             <p className="suggest-row">
@@ -240,8 +293,55 @@ export function MeetingCard(
   );
 }
 
+export const SOURCE_TEXT: Record<Meeting["source"], string> = { demo: "Demo", granola: "Granola", wispr: "Wispr Flow", manual: "Imported" };
+
+export type MeetingStatus = Meeting["sync_status"] | "syncing";
+
+export function meetingStatusText(status: MeetingStatus) {
+  return { pending: "Waiting to sync", syncing: "Syncing…", synced: "Synced", failed: "Sync failed" }[status];
+}
+
+// One collapsed row for an older meeting: source, title, date, sync status and Retry when it failed.
+// The title expands the meeting's full card (source transcript and sharing review).
+export function MeetingRow(props: {
+  meeting: Meeting;
+  status: MeetingStatus;
+  busy: boolean;
+  expanded: boolean;
+  onToggle: () => void;
+  onRetry: () => void;
+}) {
+  const { meeting, status } = props;
+  return (
+    <li className="meeting-row">
+      <button className="link meeting-toggle" aria-expanded={props.expanded} onClick={props.onToggle}>
+        <span aria-hidden>{props.expanded ? "▾" : "▸"}</span> <strong>{meeting.title}</strong>
+      </button>
+      <span className="muted">{SOURCE_TEXT[meeting.source]}</span>
+      <span className="muted">{formatTime(meeting.held_at)}</span>
+      <span className={`sync-status ${status}`} title={meeting.sync_error ?? undefined}>
+        {status === "syncing" && <span className="spinner" aria-hidden />} {meetingStatusText(status)}
+      </span>
+      {status === "failed" && (
+        <button disabled={props.busy} onClick={props.onRetry}>
+          Retry
+        </button>
+      )}
+    </li>
+  );
+}
+
 export function PersonCard(
-  props: FactContext & { person: Person; selected: boolean; usedFactIds: Set<string>; onSelect: () => void },
+  props: FactContext & {
+    person: Person;
+    selected: boolean;
+    usedFactIds: Set<string>;
+    onSelect: () => void;
+    onToggleExternal?: () => void;
+    emptyText?: string;
+    // Also show facts approved for this person that they did not hear (e.g. they missed the meeting).
+    includeCleared?: boolean;
+  },
 ) {
   const { person } = props;
   const byId = new Map(props.facts.map((f) => [f.id, f]));
@@ -252,11 +352,18 @@ export function PersonCard(
   const updates = props.facts.filter(
     (f) => f.supersedes_fact_id && byId.get(f.supersedes_fact_id)?.heard_by.includes(person.id) && !f.heard_by.includes(person.id),
   );
-  const known = props.facts.filter((f) => f.heard_by.includes(person.id) && !superseded.has(f.id));
+  const known = props.facts.filter(
+    (f) =>
+      !updates.includes(f) &&
+      !superseded.has(f.id) &&
+      (f.heard_by.includes(person.id) || (props.includeCleared && f.audience[person.id] === "cleared")),
+  );
   const items: ChipItem[] = [...updates, ...known].map((fact) => {
     const status = fact.audience[person.id] ?? "unset";
     const markers: Marker[] = [];
     if (updates.includes(fact)) markers.push({ kind: "new", text: "New" });
+    if (fact.awaiting_resync) markers.push(RESYNC_MARKER);
+    if (fact.conflicts_with.length) markers.push(CONFLICT_MARKER);
     if (fact.company_restriction) markers.push({ kind: "private", text: "Legal hold" });
     else if (status === "unset") markers.push({ kind: "hold", text: "Needs approval" });
     else if (status === "restricted") markers.push({ kind: "private", text: "Private" });
@@ -268,22 +375,35 @@ export function PersonCard(
     };
   });
 
+  const tagClass = `tag ${person.is_external ? "customer" : "team"}`;
+  const tagText = person.is_external ? "Customer" : "Your team";
+  const roleOrg = [person.role, person.org].filter(Boolean).join(" · ");
+  const head = (
+    <button className="person-head" role="radio" aria-checked={props.selected} onClick={props.onSelect}>
+      <Avatar name={person.name} size={40} />
+      <span className="person-id">
+        <strong>{person.name}</strong>
+        {roleOrg && <span>{roleOrg}</span>}
+      </span>
+      {!props.onToggleExternal && <span className={tagClass}>{tagText}</span>}
+      <span className={`check ${props.selected ? "on" : ""}`} aria-hidden>
+        ✓
+      </span>
+    </button>
+  );
   return (
     <article className={`card person ${props.selected ? "selected" : ""}`}>
-      <button className="person-head" role="radio" aria-checked={props.selected} onClick={props.onSelect}>
-        <Avatar name={person.name} size={40} />
-        <span className="person-id">
-          <strong>{person.name}</strong>
-          <span>
-            {person.role} · {person.org}
-          </span>
-        </span>
-        <span className={`tag ${person.is_external ? "customer" : "team"}`}>{person.is_external ? "Customer" : "Your team"}</span>
-        <span className={`check ${props.selected ? "on" : ""}`} aria-hidden>
-          ✓
-        </span>
-      </button>
-      <ChipList {...props} items={items} empty={`No meetings with ${firstName(person.name)} yet. Sync today's meeting.`} />
+      {props.onToggleExternal ? (
+        <div className="person-top">
+          {head}
+          <button className={tagClass} disabled={props.busy} onClick={props.onToggleExternal} title="Switch between Customer and Your team">
+            {tagText}
+          </button>
+        </div>
+      ) : (
+        head
+      )}
+      <ChipList {...props} items={items} empty={props.emptyText ?? `No meetings with ${firstName(person.name)} yet. Sync today's meeting.`} />
     </article>
   );
 }
